@@ -21,6 +21,7 @@
 | `run_all.ps1` | 一条命令执行语法检查、70 格合成矩阵、可选真实模型批次和 GLB 导出往返，并给出 PASS/FAIL 汇总。 | 默认不需要私有模型；可传 `-RealModelList` 和 `-ExportModel`。 | 是 |
 | `compat_smoke.py` | 在 Blender 内验证材质透明 API、Principled 插槽别名、形态键移动和 PoseBone 驱动访问。 | 无外部样本。 | 是 |
 | `model_signature.py` | 在修复前后记录对象、骨骼、顶点、材质槽和形态键数量，用于纯重构前后一致性比较。 | 合成场景或真实模型。 | 是 |
+| `performance_probe.py` | 记录导入、首修、同场景复修耗时，并单独计时每个网格的形态键排序。 | 大型真实模型。 | 否 |
 
 ## 样本与可复现性
 

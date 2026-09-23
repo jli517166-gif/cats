@@ -99,6 +99,21 @@ def move_active_shape_key(move_type, steps=1):
     return result
 
 
+def move_active_shape_key_to(mesh, target_index):
+    """Move the active key to an earlier index with the fewest operator calls."""
+    current_index = mesh.active_shape_key_index
+    if current_index <= target_index:
+        return {'FINISHED'}
+    adjacent_calls = current_index - target_index
+    top_then_down_calls = 1 + max(0, target_index - 1)
+    if target_index > 0 and top_then_down_calls < adjacent_calls:
+        result = move_active_shape_key('TOP')
+        if 'FINISHED' in result and target_index > 1:
+            result = move_active_shape_key('DOWN', target_index - 1)
+        return result
+    return move_active_shape_key('UP', adjacent_calls)
+
+
 def iter_drivers(id_data):
     """Return drivers for Objects, Armatures, ShapeKeys and other ID owners."""
     animation = getattr(id_data, 'animation_data', None)

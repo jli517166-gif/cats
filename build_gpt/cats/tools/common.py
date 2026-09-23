@@ -714,6 +714,9 @@ def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_s
     if not meshes_to_join:
         reset_context_scenes()
         return None
+    saved_order_is_current = (
+        len(meshes_to_join) == 1
+        and shapekey_order_matches_saved(meshes_to_join[0].name))
 
     set_default_stage()
     unselect_all()
@@ -782,7 +785,7 @@ def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_s
         mesh.parent_type = 'OBJECT'
         repair_mesh(mesh, armature_name)
 
-        if repair_shape_keys:
+        if repair_shape_keys and not saved_order_is_current:
             repair_shapekey_order(mesh.name)# 浼间箮鏈夐棶棰橈紝瀵艰嚧鍗℃
     reset_context_scenes()
     # Update the material list of the Material Combiner
@@ -1278,7 +1281,7 @@ def _idprop_to_dict(value):
         return {}
 
 
-def save_shapekey_order(mesh_name):
+def save_shapekey_order(mesh_name, force=False):
     mesh = get_objects()[mesh_name]
     armature = get_armature()
 
@@ -1295,7 +1298,7 @@ def save_shapekey_order(mesh_name):
             shape_key_order.append(shapekey.name)
 
     # Check if there is already a shapekey order
-    if custom_data.get('shape_key_order'):
+    if custom_data.get('shape_key_order') and not force:
         # print('SHAPEKEY ORDER ALREADY EXISTS!')
         # print(custom_data['shape_key_order'])
         old_len = len(custom_data.get('shape_key_order'))
@@ -1337,6 +1340,22 @@ def repair_shapekey_order(mesh_name):
 
     sort_shape_keys(mesh_name, custom_data['shape_key_order'])
     print("repair_shapekey_order is over!")
+
+
+def shapekey_order_matches_saved(mesh_name):
+    """Return whether a mesh already has the armature's saved key order."""
+    mesh = get_objects().get(mesh_name)
+    armature = get_armature()
+    if not mesh or not armature or not has_shapekeys(mesh):
+        return False
+    custom_data = _idprop_to_dict(armature.get('CUSTOM'))
+    saved_order = custom_data.get('shape_key_order')
+    if isinstance(saved_order, str):
+        saved_order = saved_order.split(',,,')
+    if not saved_order:
+        return False
+    current_order = [key.name for key in mesh.data.shape_keys.key_blocks]
+    return current_order == list(saved_order)
 
 
 def update_shapekey_orders():
@@ -1415,6 +1434,13 @@ def sort_shape_keys(mesh_name, shape_key_order=None):
         if name in key_blocks:
             existing_order.append(name)
 
+    # Repaired models normally enter this function with every key already in
+    # the requested order. Avoid RNA collection searches, progress updates and
+    # active-index writes for hundreds of keys when there is nothing to move.
+    if key_order == existing_order:
+        mesh.active_shape_key_index = 0
+        return
+
     # shape_key_move only swaps adjacent keys. Count the required swaps before
     # mutating anything, so the limit cannot leave a half-sorted stack.
     max_steps = 3000
@@ -1432,8 +1458,7 @@ def sort_shape_keys(mesh_name, shape_key_order=None):
         for target_index, target_name in enumerate(existing_order):
             current_index = key_blocks.find(target_name)
             mesh.active_shape_key_index = current_index
-            for _ in range(current_index - target_index):
-                Compat.move_active_shape_key('UP')
+            Compat.move_active_shape_key_to(mesh, target_index)
             wm.progress_update(target_index + 1)
     finally:
         wm.progress_end()

@@ -521,6 +521,9 @@ def _repair_materials_and_binding(context, options, saved_data, verify_controls=
             Common.make_materials_export_safe(mesh)
         if options['shapekeys'] and Common.has_shapekeys(mesh):
             Common.sort_shape_keys(mesh.name)
+            # This is the final sort, after name normalization. Persist exactly
+            # what the next repair will see so its equality fast path can return.
+            Common.save_shapekey_order(mesh.name, force=True)
         if options['uvs']:
             for uv_layer in mesh.data.uv_layers:
                 for loop in uv_layer.data:
@@ -1003,6 +1006,7 @@ class FixArmature(bpy.types.Operator):
             if repair_options['shapekeys'] and Common.has_shapekeys(mesh):
                 for shapekey in mesh.data.shape_keys.key_blocks:
                     shapekey.name = Translate.fix_jp_chars(shapekey.name)
+                Common.save_shapekey_order(mesh.name, force=True)
 
             # Fix faulty UV coordinates
             if repair_options['uvs']:
