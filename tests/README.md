@@ -43,3 +43,20 @@
 ```powershell
 .\tests\run_all.ps1 -RealModelList .\work\tests\models_pmx.txt -ExportModel 'D:\path\avatar.fbx'
 ```
+
+复制真源到隔离测试目录后，对单个大型模型测量导入、首修和同场景复修：
+
+```powershell
+$env:BLENDER_USER_SCRIPTS = "$PWD\work\harness"
+$env:PYTHONUNBUFFERED = '1'
+New-Item -ItemType Directory -Force .\work\harness\addons, .\work\out | Out-Null
+Remove-Item -Recurse -Force .\work\harness\addons\cats -ErrorAction SilentlyContinue
+Copy-Item -Recurse -Force .\build_gpt\cats .\work\harness\addons\cats
+& 'D:\blender\5.2\blender.exe' -b --factory-startup `
+  --python .\tests\performance_probe.py -- `
+  'D:\path\model.fbx' '.\work\out\performance.json'
+Get-Content .\work\out\performance.json -Raw
+```
+
+输出 JSON 同时包含导入/修复前后骨骼、顶点、材质、形态键数量，以及每次形态键排序的
+`already_ordered`、`needed_steps` 和耗时。运行前必须确保 `work\harness\addons\cats` 是本次待测真源。

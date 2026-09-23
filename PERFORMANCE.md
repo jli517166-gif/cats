@@ -3,6 +3,8 @@
 参考环境：Blender 5.2.0 LTS，后台模式（`-b --factory-startup`）。测试入口为
 `tests/performance_probe.py`；时间为同一次 Blender 进程中的实测值，冷启动、杀毒扫描和磁盘缓存会造成波动。
 
+结构拆分后的 `build_gpt/cats/tools/common.py` 为 1501 行；此前记录的 2036 行是统计口径错误。
+
 ## 2026-09-23 实测
 
 | 模型 | 导入 | 首次修复 | 重复修复 | 导入后规模 | 修复后规模 |
