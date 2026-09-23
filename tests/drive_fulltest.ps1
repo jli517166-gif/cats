@@ -5,7 +5,9 @@ param(
 
 # workspace root = one level above this script ( <ws>\tests\drive_fulltest.ps1 )
 $ws = Split-Path -Parent $PSScriptRoot
-$env:BLENDER_USER_SCRIPTS = Join-Path $ws 'work\harness'
+if (-not $env:BLENDER_USER_SCRIPTS) {
+    $env:BLENDER_USER_SCRIPTS = Join-Path $ws 'work\harness'
+}
 $progress = Join-Path $ws "work\out\progress_$Model.json"
 $log = Join-Path $ws "work\out\fulltest_$Model.log"
 Remove-Item $progress -Force -ErrorAction SilentlyContinue

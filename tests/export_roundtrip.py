@@ -19,7 +19,11 @@ for module in ('bl_ext.blender_org.vrm', 'bl_ext.user_default.mmd_tools'):
         pass
 bpy.ops.preferences.addon_enable(module='cats')
 from cats.tools import common as Common
-bpy.ops.cats_importer.import_any_model(filepath=target)
+if os.path.splitext(target)[1].lower() == '.blend':
+    bpy.ops.wm.open_mainfile(filepath=target)
+    bpy.ops.preferences.addon_enable(module='cats')
+else:
+    bpy.ops.cats_importer.import_any_model(filepath=target)
 arm = max([o for o in bpy.data.objects if o.type == 'ARMATURE'], key=lambda o: len(o.data.bones))
 scene = bpy.context.scene
 Common.unselect_all()

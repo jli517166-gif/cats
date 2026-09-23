@@ -8,7 +8,9 @@ param(
 )
 
 $ws = Split-Path -Parent $PSScriptRoot
-$env:BLENDER_USER_SCRIPTS = Join-Path $ws 'work\harness'
+if (-not $env:BLENDER_USER_SCRIPTS) {
+    $env:BLENDER_USER_SCRIPTS = Join-Path $ws 'work\harness'
+}
 $outdir = Join-Path $ws 'work\out\matrix'
 New-Item -ItemType Directory -Force -Path $outdir | Out-Null
 $log = Join-Path $outdir "run_$Model.log"
