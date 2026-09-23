@@ -500,10 +500,10 @@ def _repair_materials_and_binding(context, options, saved_data, verify_controls=
     meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
     if not meshes:
         return {'CANCELLED'}
-    if options['materials']:
-        _mmd_geometry_cleanup_enabled = bool(getattr(bpy.context.scene, "repair_mmd_geometry_cleanup", False))
-        if _mmd_geometry_cleanup_enabled:
-            Common.mark_duplicate_shadow_surfaces(meshes)
+    _mmd_geometry_cleanup_enabled = options['materials'] and bool(
+        getattr(bpy.context.scene, "repair_mmd_geometry_cleanup", False))
+    if _mmd_geometry_cleanup_enabled:
+        Common.mark_duplicate_shadow_surfaces(meshes)
 
     for mesh in meshes:
         Common.set_active(mesh)
@@ -533,8 +533,6 @@ def _repair_materials_and_binding(context, options, saved_data, verify_controls=
                 mod.type == 'ARMATURE' and mod.object == armature for mod in mesh.modifiers):
             modifier = mesh.modifiers.new('Armature', 'ARMATURE')
             modifier.object = armature
-        if options['materials']:
-            _mmd_geometry_cleanup_enabled = bool(getattr(bpy.context.scene, "repair_mmd_geometry_cleanup", False))
         if _mmd_geometry_cleanup_enabled:
             Common.separate_mmd_overlay_faces(mesh)
             Common.remove_joined_duplicate_shadow_faces(mesh)
