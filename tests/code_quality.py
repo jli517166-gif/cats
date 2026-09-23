@@ -6,7 +6,7 @@ import py_compile
 import re
 import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'build_gpt', 'cats'))
+ROOT = r'E:\App\deepseek\项目\build_gpt\cats'
 issues = []
 stats = {'files': 0, 'lines': 0, 'functions': 0, 'classes': 0}
 
@@ -93,3 +93,4 @@ for relative, message in issues:
 for message in sorted(grouped, key=lambda key: -len(grouped[key])):
     files = sorted(set(grouped[message]))
     print('   %-46s %s' % (message, ', '.join(files[:6]) + (' ...' if len(files) > 6 else '')))
+

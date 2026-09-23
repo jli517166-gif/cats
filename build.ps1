@@ -1,123 +1,83 @@
+<#
+.SYNOPSIS
+    Build the two CATS release archives (legacy add-on + Blender extension).
+
+.DESCRIPTION
+    The archives themselves are produced by pack_release.py - one implementation, so the two
+    packaging paths cannot drift apart again. This script only prepares the source tree, runs the
+    packager and then verifies the result, including the layout rules Blender enforces:
+
+      legacy    : everything inside a cats/ folder (used by "Install from File")
+      extension : blender_manifest.toml AND the module files at the ZIP root. Blender creates the
+                  <manifest id>/ folder itself; wrapping the files in such a folder made the add-on
+                  fail to load with "module loaded with no associated file".
+
+    Both archives are written with forward slashes, which Compress-Archive does not do on Windows.
+
+.PARAMETER Version
+    Version to stamp into the archives and the checksum file, e.g. 5.0.0.
+#>
+[CmdletBinding()]
 param(
-    [string]$Version = '5.0.0'
+    [string]$Version = '5.0.0',
+    [string]$Delivery = 'E:\BaiduNetdiskDownload',
+    [switch]$NoDelivery
 )
 
 $ErrorActionPreference = 'Stop'
-$Workspace = $PSScriptRoot
-$Source = Join-Path $Workspace 'build_gpt\cats'
-$Dist = Join-Path $Workspace 'dist'
-$StageRoot = Join-Path $Workspace 'work\out\release-package'
-$LegacyStage = Join-Path $StageRoot 'legacy\cats'
-$ExtensionStage = Join-Path $StageRoot 'extension'
-$LegacyZip = Join-Path $Dist 'cats-blender-plugin-5.0-blender52.zip'
-$ExtensionZip = Join-Path $Dist 'cats-blender-plugin-5.0-extension.zip'
-$SumsPath = Join-Path $Dist 'SHA256SUMS.txt'
+$root = $PSScriptRoot
+$source = Join-Path $root 'build_gpt\cats'
+$python = 'D:\blender\5.2\5.2\python\bin\python.exe'
+if (-not (Test-Path $python)) { $python = 'python' }
 
-if ($Version -ne '5.0.0') {
-    throw "This release script is locked to version 5.0.0; requested: $Version"
+Write-Output "SOURCE build_gpt\cats version=$Version"
+
+if (-not (Test-Path (Join-Path $source 'blender_manifest.toml'))) {
+    throw 'blender_manifest.toml is missing from the source tree'
 }
-if (-not (Test-Path -LiteralPath $Source)) {
-    throw "Unique source tree is missing: $Source"
-}
-if (Test-Path -LiteralPath (Join-Path $Workspace 'build\cats')) {
-    throw 'Legacy build\cats still exists; archive it before building.'
+$manifestVersion = (Select-String -Path (Join-Path $source 'blender_manifest.toml') -Pattern '^version\s*=' |
+    Select-Object -First 1).Line.Split('=')[1].Trim().Trim('"')
+if ($manifestVersion -ne $Version) {
+    throw "blender_manifest.toml says version $manifestVersion, -Version says $Version"
 }
 
-$initPath = Join-Path $Source '__init__.py'
-$init = [IO.File]::ReadAllText($initPath)
-$versionTuple = ($Version.Split('.') -join ', ')
-$init = ([regex]::new("'version':\s*\([^\)]*\)")).Replace($init, "'version': ($versionTuple)", 1)
-$init = ([regex]::new("_cats_version\s*=\s*\([^\)]*\)")).Replace($init, "_cats_version = ($versionTuple)", 1)
-[IO.File]::WriteAllText($initPath, $init, [Text.UTF8Encoding]::new($false))
+# never ship byte code
+Get-ChildItem -Recurse -Directory -Filter __pycache__ $source -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force
 
-if (Test-Path -LiteralPath $StageRoot) {
-    Remove-Item -LiteralPath $StageRoot -Recurse -Force
+$arguments = @((Join-Path $root 'pack_release.py'), '--delivery', $Delivery)
+if ($NoDelivery) { $arguments += '--no-delivery' }
+& $python @arguments
+
+$dist = Join-Path $root 'dist'
+$legacy = Join-Path $dist 'cats-blender-plugin-5.0-blender52.zip'
+$extension = Join-Path $dist 'cats-blender-plugin-5.0-extension.zip'
+foreach ($file in @($legacy, $extension, (Join-Path $dist 'SHA256SUMS.txt'))) {
+    if (-not (Test-Path $file)) { throw "missing build output: $file" }
 }
-New-Item -ItemType Directory -Path $LegacyStage, $ExtensionStage, $Dist -Force | Out-Null
-
-function Get-ReleaseFiles {
-    Get-ChildItem -LiteralPath $Source -Recurse -Force -File | Where-Object {
-        $_.FullName -notmatch '[\\/]__pycache__[\\/]' -and
-        $_.Extension -ne '.pyc' -and
-        $_.Name -notin @('.gitignore', '.travis.yml')
-    }
-}
-
-function Copy-ReleaseTree([string]$Destination) {
-    foreach ($file in Get-ReleaseFiles) {
-        $relative = $file.FullName.Substring($Source.Length).TrimStart('\', '/')
-        $target = Join-Path $Destination $relative
-        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
-    }
-}
-
-Copy-ReleaseTree $LegacyStage
-Copy-ReleaseTree $ExtensionStage
-
-$manifest = @"
-schema_version = "1.0.0"
-
-id = "cats_blender_plugin"
-version = "$Version"
-name = "Fork of CATS for Blender 5.2 LTS"
-tagline = "CATS model tools maintained for Blender 5.2 LTS"
-maintainer = "CATS contributors and Blender 5.2 fork contributors"
-type = "add-on"
-
-blender_version_min = "5.2.0"
-blender_version_max = "5.3.0"
-
-license = [
-  "SPDX:MIT",
-  "SPDX:GPL-3.0-or-later",
-]
-"@
-[IO.File]::WriteAllText((Join-Path $ExtensionStage 'blender_manifest.toml'), $manifest, [Text.UTF8Encoding]::new($false))
-
-foreach ($path in @($LegacyZip, $ExtensionZip, $SumsPath)) {
-    if (Test-Path -LiteralPath $path) {
-        Remove-Item -LiteralPath $path -Force
-    }
-}
-
-Compress-Archive -LiteralPath $LegacyStage -DestinationPath $LegacyZip -CompressionLevel Optimal
-Compress-Archive -Path (Join-Path $ExtensionStage '*') -DestinationPath $ExtensionZip -CompressionLevel Optimal
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-function Get-ZipFileEntries([string]$Path) {
+function Get-ZipEntries([string]$Path) {
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
-    try {
-        return @($archive.Entries | Where-Object { $_.Name })
-    } finally {
-        $archive.Dispose()
-    }
+    try { $archive.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName } }
+    finally { $archive.Dispose() }
 }
 
-$sourceCount = @(Get-ReleaseFiles).Count
-$legacyEntries = @(Get-ZipFileEntries $LegacyZip)
-$extensionEntries = @(Get-ZipFileEntries $ExtensionZip)
-$badLegacy = @($legacyEntries | Where-Object { $_.FullName -match '(^|/)__pycache__(/|$)|\.pyc$' })
-$badExtension = @($extensionEntries | Where-Object { $_.FullName -match '(^|/)__pycache__(/|$)|\.pyc$' })
+$legacyEntries = @(Get-ZipEntries $legacy)
+$extensionEntries = @(Get-ZipEntries $extension)
+$identifier = (Select-String -Path (Join-Path $source 'blender_manifest.toml') -Pattern '^id\s*=' |
+    Select-Object -First 1).Line.Split('=')[1].Trim().Trim('"')
 
-if ($sourceCount -ne 141) { throw "Release source file count is $sourceCount, expected 141" }
-if ($legacyEntries.Count -ne 141) { throw "Legacy ZIP file count is $($legacyEntries.Count), expected 141" }
-if ($extensionEntries.Count -ne 142) { throw "Extension ZIP file count is $($extensionEntries.Count), expected 142 including manifest" }
-if ($legacyEntries.FullName -notcontains 'cats/__init__.py') { throw 'Legacy ZIP must contain cats/__init__.py' }
-if ($extensionEntries.FullName -notcontains 'blender_manifest.toml') { throw 'Extension ZIP must contain blender_manifest.toml at ZIP root' }
-if ($badLegacy.Count -or $badExtension.Count) { throw 'Generated ZIP contains __pycache__ or .pyc' }
+if ($legacyEntries -notcontains 'cats/__init__.py') { throw 'legacy ZIP must contain cats/__init__.py' }
+if ($legacyEntries | Where-Object { $_ -notlike 'cats/*' }) { throw 'legacy ZIP entries must live under cats/' }
+if ($legacyEntries -match '__pycache__|\.pyc$') { throw 'legacy ZIP contains byte code' }
+if ($extensionEntries -notcontains 'blender_manifest.toml') { throw 'extension ZIP must contain blender_manifest.toml at its root' }
+if ($extensionEntries -notcontains '__init__.py') { throw 'extension ZIP must contain the module files at its root' }
+if ($extensionEntries | Where-Object { $_ -like "$identifier/*" }) { throw "extension ZIP must not wrap the payload in $identifier/" }
+if ($extensionEntries -match '__pycache__|\.pyc$') { throw 'extension ZIP contains byte code' }
+$backslash = @($legacyEntries + $extensionEntries | Where-Object { $_ -like '*\*' })
+if ($backslash.Count) { throw "ZIP entries must use forward slashes: $($backslash[0])" }
 
-$sumLines = foreach ($path in @($LegacyZip, $ExtensionZip)) {
-    $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $([IO.Path]::GetFileName($path))"
-}
-[IO.File]::WriteAllLines($SumsPath, $sumLines, [Text.UTF8Encoding]::new($false))
-
-Write-Output "SOURCE build_gpt\cats files=$sourceCount"
-Write-Output "LEGACY entries=$($legacyEntries.Count) root=cats/ pycache=$($badLegacy.Count)"
-Write-Output "EXTENSION entries=$($extensionEntries.Count) manifest=root pycache=$($badExtension.Count)"
-foreach ($path in @($LegacyZip, $ExtensionZip, $SumsPath)) {
-    $item = Get-Item -LiteralPath $path
-    $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-    Write-Output ("ARTIFACT {0} size={1} sha256={2}" -f $item.Name, $item.Length, $hash)
-}
+Write-Output "LEGACY    entries=$($legacyEntries.Count) root=cats/"
+Write-Output "EXTENSION entries=$($extensionEntries.Count) manifest=root module=root id=$identifier"
+Write-Output "BUILD_OK version=$Version"

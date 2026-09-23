@@ -1,0 +1,33 @@
+name: checks
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Syntax and hygiene of the add-on
+        run: python tests/code_quality.py
+      - name: Package build must succeed (no delivery copy)
+        run: |
+          python pack_release.py --no-delivery --dist dist
+          python - <<'PY'
+          import zipfile, glob, sys
+          legacy, extension = sorted(glob.glob('dist/*.zip'))
+          with zipfile.ZipFile(legacy) as z:
+              names = [n for n in z.namelist() if not n.endswith('/')]
+              assert all(n.startswith('cats/') for n in names), 'legacy must live under cats/'
+          with zipfile.ZipFile(extension) as z:
+              names = [n for n in z.namelist() if not n.endswith('/')]
+              assert 'blender_manifest.toml' in names, 'manifest must be at the zip root'
+              assert '__init__.py' in names, 'module files must be at the zip root'
+              assert not any('\\' in n for n in z.namelist()), 'forward slashes only'
+          print('archive layout OK')
+          PY
