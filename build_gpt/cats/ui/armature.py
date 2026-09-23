@@ -3,6 +3,7 @@ import bpy
 from .. import globs
 from .main import ToolPanel
 from ..tools import common as Common
+from ..tools import compat as Compat
 from ..tools import armature as Armature
 from ..tools import importer as Importer
 # REMOVED: # REMOVED: from ..tools import supporter as Supporter
@@ -24,7 +25,7 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         
         col = box.column(align=True)
 
-        if bpy.app.version < (2, 79, 0):
+        if Compat.version_before((2, 79, 0)):
             col.separator()
             row = col.row(align=True)
             row.scale_y = 0.75
@@ -277,4 +278,3 @@ class ModelSettings(bpy.types.Operator):
         row.scale_y = 0.7
         row.label(text=t('ModelSettings.warn.fbtFix3'), icon='BLANK1')
         col.separator()
-

@@ -28,35 +28,9 @@ import math
 import webbrowser
 
 from . import common as Common
+from . import compat as Compat
 from .register import register_wrap
 from .translations import t
-
-
-# Blender 4.0 renamed several Principled BSDF sockets and removed
-# "Transmission Roughness" completely. Map the names used by this add-on to the
-# sockets that actually exist in the running Blender build.
-_PRINCIPLED_INPUT_ALIASES = {
-    'Specular': ('Specular IOR Level', 'Specular'),
-    'Specular IOR Level': ('Specular IOR Level', 'Specular'),
-    'Emission': ('Emission Color', 'Emission'),
-    'Emission Color': ('Emission Color', 'Emission'),
-    'Transmission': ('Transmission Weight', 'Transmission'),
-    'Clearcoat': ('Coat Weight', 'Clearcoat'),
-    'Clearcoat Roughness': ('Coat Roughness', 'Clearcoat Roughness'),
-    'Sheen': ('Sheen Weight', 'Sheen'),
-    'Subsurface': ('Subsurface Weight', 'Subsurface'),
-    # "Transmission Roughness" no longer exists - park swapped links on a spare float socket
-    'Transmission Roughness': ('Sheen Roughness', 'Coat Roughness', 'Transmission Roughness'),
-}
-
-
-def principled_input(node, name):
-    """Return the Principled BSDF input socket called `name` (or its modern equivalent)."""
-    for candidate in _PRINCIPLED_INPUT_ALIASES.get(name, (name,)):
-        socket = node.inputs.get(candidate)
-        if socket is not None:
-            return socket
-    return None
 
 
 @register_wrap
@@ -103,8 +77,8 @@ def autodetect_passes(self, context, tricount, is_desktop):
                                           or len(set([node.inputs["Roughness"].default_value for node in bsdf_nodes])) > 1)
 
     # Emit: similar to diffuse
-    context.scene.bake_pass_emit = (any([principled_input(node, "Emission").is_linked for node in bsdf_nodes])
-                                    or len(set([tuple(principled_input(node, "Emission").default_value[:3]) for node in bsdf_nodes])) > 1)
+    context.scene.bake_pass_emit = (any([Compat.principled_input(node, "Emission").is_linked for node in bsdf_nodes])
+                                    or len(set([tuple(Compat.principled_input(node, "Emission").default_value[:3]) for node in bsdf_nodes])) > 1)
 
     # Transparency: similar to diffuse
     context.scene.bake_pass_alpha = is_desktop and (any([node.inputs["Alpha"].is_linked for node in bsdf_nodes])
@@ -210,8 +184,8 @@ class BakeButton(bpy.types.Operator):
                     tree = slot.material.node_tree
                     for node in tree.nodes:
                         if node.type == "BSDF_PRINCIPLED":
-                            socket1 = principled_input(node, input1)
-                            socket2 = principled_input(node, input2)
+                            socket1 = Compat.principled_input(node, input1)
+                            socket2 = Compat.principled_input(node, input2)
                             if socket1 is None or socket2 is None or socket1 == socket2:
                                 continue
                             dv1 = socket1.default_value
@@ -248,7 +222,7 @@ class BakeButton(bpy.types.Operator):
                     tree = slot.material.node_tree
                     for node in tree.nodes:
                         if node.type == "BSDF_PRINCIPLED":
-                            socket = principled_input(node, input_name)
+                            socket = Compat.principled_input(node, input_name)
                             if socket is not None:
                                 socket.default_value = input_value
 
@@ -330,8 +304,7 @@ class BakeButton(bpy.types.Operator):
         # AO is still bakeable through bake_type='AO'.
         if hasattr(context.scene.render.bake, 'use_pass_ambient_occlusion'):
             context.scene.render.bake.use_pass_ambient_occlusion = "AO" in bake_pass_filter
-        if bpy.app.version >= (2, 92, 0):
-            context.scene.render.bake.target = "VERTEX_COLORS" if "VERTEX_COLORS" in bake_pass_filter else "IMAGE_TEXTURES"
+        Compat.set_bake_target(context.scene.render.bake, "VERTEX_COLORS" in bake_pass_filter)
         context.scene.cycles.samples = bake_samples
         context.scene.render.bake.use_clear = clear and bake_type == 'NORMAL'
         context.scene.render.bake.use_selected_to_active = (bake_active != None)
@@ -1151,13 +1124,13 @@ class BakeButton(bpy.types.Operator):
                 alphatexnode = tree.nodes.new("ShaderNodeTexImage")
                 alphatexnode.image = bpy.data.images["SCRIPT_alpha.png"]
                 tree.links.new(bsdfnode.inputs["Alpha"], alphatexnode.outputs["Color"])
-            mat.blend_method = 'CLIP'
+            Compat.set_material_blend_mode(mat, 'CLIP')
         if pass_emit:
             emittexnode = tree.nodes.new("ShaderNodeTexImage")
             emittexnode.image = bpy.data.images["SCRIPT_emission.png"]
             emittexnode.location.x -= 800
             emittexnode.location.y -= 150
-            tree.links.new(principled_input(bsdfnode, "Emission"), emittexnode.outputs["Color"])
+            tree.links.new(Compat.principled_input(bsdfnode, "Emission"), emittexnode.outputs["Color"])
 
         # Rebake diffuse to vertex colors: Incorperates AO
         if pass_diffuse and diffuse_vertex_colors:

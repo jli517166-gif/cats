@@ -47,6 +47,16 @@ if ($parseFailures -eq 0 -and $qualityExit -eq 0 -and $syntaxFindings -eq 0) {
     Add-Result 'syntax' 'FAIL' "PowerShell=$parseFailures Python=$syntaxFindings exit=$qualityExit"
 }
 
+$compatLog = Join-Path $runOut 'compat_smoke.log'
+& $Blender -b --factory-startup --python (Join-Path $PSScriptRoot 'compat_smoke.py') *> $compatLog
+$compatExit = $LASTEXITCODE
+$compatProblems = Count-Matches $compatLog 'Traceback|AssertionError'
+if ($compatExit -eq 0 -and $compatProblems -eq 0 -and (Count-Matches $compatLog '^COMPAT_SMOKE=PASS') -eq 1) {
+    Add-Result 'compatibility API' 'PASS' "exit=$compatExit Blender 4.x/5.x boundary"
+} else {
+    Add-Result 'compatibility API' 'FAIL' "exit=$compatExit problems=$compatProblems log=$compatLog"
+}
+
 # 2. Deterministic synthetic fixture and 70-cell repair matrix.
 $fixture = Join-Path $runOut 'fulltest_synthetic.blend'
 $fixtureLog = Join-Path $runOut 'fixture.log'

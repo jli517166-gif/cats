@@ -78,6 +78,7 @@ else:
     importlib.reload(extentions)
 
 from .tools import translations
+from .tools import compat as Compat
 from .tools.translations import t
 
 
@@ -212,7 +213,7 @@ def remove_corrupted_files():
 
 def check_unsupported_blender_versions():
     # Don't allow Blender versions older than 2.79
-    if bpy.app.version < (2, 79):
+    if Compat.version_before((2, 79)):
         unregister()
         sys.tracebacklimit = 0
         raise ImportError(t('Main.error.unsupportedVersion'))
@@ -382,5 +383,4 @@ def unregister():
 
 if __name__ == '__main__':
     register()
-
 

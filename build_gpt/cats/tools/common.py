@@ -37,6 +37,7 @@ from html.parser import HTMLParser
 from html.entities import name2codepoint
 
 from . import common as Common
+from . import compat as Compat
 # REMOVED: from . import supporter as Supporter
 from . import decimation as Decimation
 from . import translate as Translate
@@ -59,7 +60,7 @@ from mmd_tools_local.panels import view_prop as mmd_view_prop
 
 
 def version_2_79_or_older():
-    return bpy.app.version < (2, 80)
+    return Compat.version_before((2, 80))
 
 
 def refresh_view_layer():
@@ -1580,13 +1581,7 @@ def fix_fbx_material_transparency(mesh):
         if abs(float(socket.default_value) - 1.0) > 1e-4:
             socket.default_value = 1.0
             changed += 1
-        # Blender 4.2+ replaced 'blend_method' with 'surface_render_method'; the legacy property is
-        # a no-op in 5.x, so only the new one is written (and only when it exists)
-        if hasattr(material, 'surface_render_method'):
-            try:
-                material.surface_render_method = 'DITHERED'
-            except (TypeError, AttributeError):
-                pass
+        Compat.set_material_blend_mode(material, 'HASHED')
     return changed
 
 
@@ -2751,7 +2746,7 @@ def sort_shape_keys(mesh_name, shape_key_order=None):
             current_index = key_blocks.find(target_name)
             mesh.active_shape_key_index = current_index
             for _ in range(current_index - target_index):
-                bpy.ops.object.shape_key_move(type='UP')
+                Compat.move_active_shape_key('UP')
             wm.progress_update(target_index + 1)
     finally:
         wm.progress_end()
@@ -2812,24 +2807,24 @@ def sort_shape_keys_Older(mesh_name, shape_key_order=None):
                 index_diff = (index - new_index)
 
                 if new_index >= len(mesh.data.shape_keys.key_blocks):
-                    bpy.ops.object.shape_key_move(type='BOTTOM')
+                    Compat.move_active_shape_key('BOTTOM')
                     break
 
                 position_correct = False
                 if 0 <= index_diff <= (new_index - 1):
                     while position_correct is False:
                         if mesh.active_shape_key_index != new_index:
-                            bpy.ops.object.shape_key_move(type='UP')
+                            Compat.move_active_shape_key('UP')
                         else:
                             position_correct = True
                 else:
                     if mesh.active_shape_key_index > new_index:
-                        bpy.ops.object.shape_key_move(type='TOP')
+                        Compat.move_active_shape_key('TOP')
 
                     position_correct = False
                     while position_correct is False:
                         if mesh.active_shape_key_index != new_index:
-                            bpy.ops.object.shape_key_move(type='DOWN')
+                            Compat.move_active_shape_key('DOWN')
                         else:
                             position_correct = True
 
@@ -3525,8 +3520,7 @@ def unify_materials():
         if ob.type == "MESH":
             for mat_slot in ob.material_slots:
                 if mat_slot.material:
-                    mat_slot.material.blend_method = 'HASHED'
-                    # mat_slot.material.blend_method = 'BLEND'  # Use this for transparent textures only
+                    Compat.set_material_blend_mode(mat_slot.material, 'HASHED')
                     print('MAT: ', mat_slot.material.name)
                     if mat_slot.material.node_tree:
                         nodes = mat_slot.material.node_tree.nodes
@@ -3549,7 +3543,7 @@ def unify_materials():
                         node_prinipled.location = 300, -220
                         node_prinipled.label = 'Cats Emission'
                         # Blender 4.0+: 'Specular' renamed to 'Specular IOR Level'
-                        spec_input = node_prinipled.inputs.get('Specular IOR Level') or node_prinipled.inputs.get('Specular')
+                        spec_input = Compat.principled_input(node_prinipled, 'Specular')
                         if spec_input:
                             spec_input.default_value = 0
                         node_prinipled.inputs['Roughness'].default_value = 0
@@ -3634,8 +3628,8 @@ def material_looks_broken(material):
         return True
     if inputs['Roughness'].default_value <= 0.0001 and not inputs['Roughness'].is_linked:
         return True
-    if ('Specular IOR Level' in inputs and inputs['Specular IOR Level'].default_value <= 0.0001
-            and not inputs['Specular IOR Level'].is_linked):
+    specular = Compat.principled_input(bsdf, 'Specular')
+    if specular is not None and specular.default_value <= 0.0001 and not specular.is_linked:
         return True
     # A fully metallic material with no metallic/roughness map is the classic game-rip import bug:
     # the model renders dark, shiny and "washed out" instead of showing its diffuse colour.
@@ -3998,8 +3992,9 @@ def rebuild_material_nodes(mesh, force=False, only=None):
         inputs['Roughness'].default_value = 0.5
         if 'IOR' in inputs:
             inputs['IOR'].default_value = 1.45
-        if 'Specular IOR Level' in inputs:
-            inputs['Specular IOR Level'].default_value = 0.5
+        specular = Compat.principled_input(bsdf, 'Specular')
+        if specular is not None:
+            specular.default_value = 0.5
         if 'Alpha' in inputs:
             inputs['Alpha'].default_value = 1.0
 
@@ -4135,7 +4130,7 @@ def add_principled_shader(mesh):
             node_prinipled = nodes.new(type='ShaderNodeBsdfPrincipled')
             node_prinipled.label = 'Cats Export Shader'
             node_prinipled.location = principled_shader_pos
-            node_prinipled.inputs['Specular IOR Level'].default_value = 0
+            Compat.principled_input(node_prinipled, 'Specular').default_value = 0
             node_prinipled.inputs['Roughness'].default_value = 0
             node_prinipled.inputs['Sheen Tint'].default_value = [0.0, 0.0, 0.0, 1.0]
             node_prinipled.inputs['Coat Roughness'].default_value = 0.0

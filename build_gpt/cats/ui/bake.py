@@ -3,6 +3,7 @@ import addon_utils
 
 from .main import ToolPanel
 from ..tools import common as Common
+from ..tools import compat as Compat
 from ..tools import bake as Bake
 from ..tools.register import register_wrap
 from ..tools.translations import t
@@ -92,7 +93,7 @@ class BakePanel(ToolPanel, bpy.types.Panel):
         col.label(text=t('BakePanel.bakepasseslabel'))
         row = col.row(align=True)
         row.prop(context.scene, 'bake_pass_diffuse', expand=True)
-        if context.scene.bake_pass_diffuse and bpy.app.version >= (2, 92, 0):
+        if context.scene.bake_pass_diffuse and Compat.version_at_least((2, 92, 0)):
             row = col.row(align=True)
             row.separator()
             row.prop(context.scene, 'bake_diffuse_vertex_colors', expand=True)

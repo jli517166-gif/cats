@@ -27,6 +27,7 @@
 import bpy
 
 from . import common as Common
+from . import compat as Compat
 from . import eyetracking as Eyetracking
 from .common import version_2_79_or_older
 from .register import register_wrap
@@ -1133,7 +1134,7 @@ class FixVRMShapesButton(bpy.types.Operator):
 
             mesh.shape_key_add(name='eyes_' + name[1:], from_mix=True)
             mesh.active_shape_key_index = len(mesh.data.shape_keys.key_blocks) - 1
-            bpy.ops.object.shape_key_move(type='TOP')
+            Compat.move_active_shape_key('TOP')
             bpy.ops.object.shape_key_clear()
 
         for name, shapekeys_merge in shapekeys_to_merge_mouth.items():
@@ -1146,7 +1147,7 @@ class FixVRMShapesButton(bpy.types.Operator):
 
             mesh.shape_key_add(name='mouth_' + name[1:], from_mix=True)
             mesh.active_shape_key_index = len(mesh.data.shape_keys.key_blocks) - 1
-            bpy.ops.object.shape_key_move(type='TOP')
+            Compat.move_active_shape_key('TOP')
             bpy.ops.object.shape_key_clear()
 
         # Remove all the used shapekeys

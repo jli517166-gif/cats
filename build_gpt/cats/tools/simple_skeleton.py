@@ -12,6 +12,7 @@ import bpy
 from mathutils import Matrix
 
 from . import common as Common
+from . import compat as Compat
 from . import armature_bones as Bones
 
 
@@ -65,13 +66,11 @@ def _referenced_bones(armature):
             if match and not _CONTROL.search(match.group(1)):
                 keep.add(match.group(1))
     for data in (armature, armature.data):
-        animation = data.animation_data
-        if animation:
-            for driver in animation.drivers:
-                for variable in driver.driver.variables:
-                    for target in variable.targets:
-                        if target.bone_target and not _CONTROL.search(target.bone_target):
-                            keep.add(target.bone_target)
+        for driver in Compat.iter_drivers(data):
+            for variable in driver.driver.variables:
+                for target in variable.targets:
+                    if target.bone_target and not _CONTROL.search(target.bone_target):
+                        keep.add(target.bone_target)
     return keep
 
 

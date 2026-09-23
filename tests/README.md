@@ -19,6 +19,7 @@
 | `export_roundtrip.py` | 修复后导出 GLB，并解析 GLB JSON，核对贴图、材质、透明和网格是否进入外部格式。 | 需要带贴图材质的真实模型。 | 否 |
 | `create_synthetic_fixture.py` | 生成确定性的骨架、网格、材质与形态键场景，供矩阵和 CI 使用。 | 无外部样本。 | 是 |
 | `run_all.ps1` | 一条命令执行语法检查、70 格合成矩阵、可选真实模型批次和 GLB 导出往返，并给出 PASS/FAIL 汇总。 | 默认不需要私有模型；可传 `-RealModelList` 和 `-ExportModel`。 | 是 |
+| `compat_smoke.py` | 在 Blender 内验证材质透明 API、Principled 插槽别名、形态键移动和 PoseBone 驱动访问。 | 无外部样本。 | 是 |
 
 ## 样本与可复现性
 

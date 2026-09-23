@@ -5,6 +5,7 @@ from importlib import import_module
 from .. import globs
 from .main import ToolPanel
 from ..tools import common as Common
+from ..tools import compat as Compat
 # REMOVED: # REMOVED: from ..tools import supporter as Supporter
 from ..tools import atlas as Atlas
 from ..tools import material as Material
@@ -40,7 +41,7 @@ def check_for_smc():
                 old_smc_version = True
                 # print('TOO OLD!')
                 continue
-            if bpy.app.version >= (2, 93) and mod_info.get('version', (0, 0, 0)) < (2, 1, 1, 8):
+            if Compat.version_at_least((2, 93)) and mod_info.get('version', (0, 0, 0)) < (2, 1, 1, 8):
                 old_smc_version = True
                 # print('TOO OLD!')
                 continue
@@ -301,5 +302,4 @@ class OptimizePanel(ToolPanel, bpy.types.Panel):
             col.separator()
             row.operator(Rootbone.RefreshRootButton.bl_idname, icon='FILE_REFRESH')
             row.operator(Bonemerge.BoneMergeButton.bl_idname, icon='AUTOMERGE_ON')
-
 

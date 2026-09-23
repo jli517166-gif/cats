@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from collections import OrderedDict
 
 from . import common as Common
+from . import compat as Compat
 from .register import register_wrap
 from .. import globs
 # from ..googletrans import Translator  # TODO Remove this
@@ -63,7 +64,7 @@ class TranslateShapekeyButton(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
 
     def execute(self, context):
-        if bpy.app.version < (2, 79, 0):
+        if Compat.version_before((2, 79, 0)):
             self.report({'ERROR'}, t('TranslateX.error.wrongVersion'))
             return {'FINISHED'}
 
@@ -138,7 +139,7 @@ class TranslateObjectsButton(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
 
     def execute(self, context):
-        if bpy.app.version < (2, 79, 0):
+        if Compat.version_before((2, 79, 0)):
             self.report({'ERROR'}, t('TranslateX.error.wrongVersion'))
             return {'FINISHED'}
         to_translate = []
@@ -182,7 +183,7 @@ class TranslateMaterialsButton(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
 
     def execute(self, context):
-        if bpy.app.version < (2, 79, 0):
+        if Compat.version_before((2, 79, 0)):
             self.report({'ERROR'}, t('TranslateX.error.wrongVersion'))
             return {'FINISHED'}
 
@@ -267,7 +268,7 @@ class TranslateAllButton(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
 
     def execute(self, context):
-        if bpy.app.version < (2, 79, 0):
+        if Compat.version_before((2, 79, 0)):
             self.report({'ERROR'}, t('TranslateX.error.wrongVersion'))
             return {'FINISHED'}
 

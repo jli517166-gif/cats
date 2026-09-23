@@ -33,6 +33,7 @@ import platform
 from mathutils import Matrix
 
 from . import common as Common
+from . import compat as Compat
 from . import translate as Translate
 from . import armature_bones as Bones
 from .common import version_2_79_or_older
@@ -2049,16 +2050,7 @@ def set_material_shading():
     current shading is kept.
     """
     for shading in _view3d_shading_spaces() or ():
-        try:
-            available = [item.identifier for item in shading.bl_rna.properties['type'].enum_items]
-        except (AttributeError, KeyError, TypeError):
-            available = []
-        if available and 'MATERIAL' not in available:
-            continue
-        try:
-            shading.type = 'MATERIAL'
-        except (TypeError, AttributeError):
-            continue
+        Compat.set_view3d_shading_type(shading, 'MATERIAL')
         # The studio light is deliberately left alone: assigning a new one makes Blender load the
         # studiolight file, which freezes the UI for a moment right at the end of the repair.
 
