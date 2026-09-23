@@ -1,0 +1,7 @@
+**/__pycache__/
+*.py[cod]
+work/out/
+work/samples/
+work/harness/*
+dist/
+*.blend1

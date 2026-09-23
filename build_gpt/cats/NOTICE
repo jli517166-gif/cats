@@ -1,0 +1,32 @@
+CATS Blender Plugin — Third-Party Notices
+==========================================
+
+CATS upstream
+-------------
+Original project: CATS Blender Plugin
+Original copyright: Copyright (c) 2017 GiveMeAllYourCats
+Project license: MIT License (see LICENSE in this package)
+The original author and CATS contributors remain credited in the add-on metadata.
+
+extern_tools/mmd_tools_local
+----------------------------
+Component: mmd_tools 0.7.2, embedded and locally namespaced for CATS
+Upstream author recorded by the component: sugiany
+Fork/source recorded by the component:
+https://github.com/powroupi/blender_mmd_tools
+License: GNU General Public License v3.0 (GPL-3.0)
+Upstream license statement:
+https://github.com/powroupi/blender_mmd_tools#license
+
+This package preserves the component's source attribution. The component is
+distributed under its upstream GPL-3.0 terms.
+
+extern_tools/google_trans_new
+-----------------------------
+Component: google_trans_new 1.1.9
+Project page/source distribution:
+https://pypi.org/project/google-trans-new/1.1.9/
+License: MIT License
+
+The bundled component contains its own LICENSE and README with the MIT license
+text. Those files remain in extern_tools/google_trans_new/.
