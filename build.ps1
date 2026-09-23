@@ -48,6 +48,9 @@ Get-ChildItem -Recurse -Directory -Filter __pycache__ $source -ErrorAction Silen
 $arguments = @((Join-Path $root 'pack_release.py'), '--delivery', $Delivery)
 if ($NoDelivery) { $arguments += '--no-delivery' }
 & $python @arguments
+if ($LASTEXITCODE -ne 0) {
+    throw "pack_release.py failed with exit code $LASTEXITCODE"
+}
 
 $dist = Join-Path $root 'dist'
 $legacy = Join-Path $dist 'cats-blender-plugin-5.0-blender52.zip'
@@ -69,9 +72,11 @@ $identifier = (Select-String -Path (Join-Path $source 'blender_manifest.toml') -
     Select-Object -First 1).Line.Split('=')[1].Trim().Trim('"')
 
 if ($legacyEntries -notcontains 'cats/__init__.py') { throw 'legacy ZIP must contain cats/__init__.py' }
+if (($legacyEntries | Sort-Object -Unique).Count -ne $legacyEntries.Count) { throw 'legacy ZIP contains duplicate entries' }
 if ($legacyEntries | Where-Object { $_ -notlike 'cats/*' }) { throw 'legacy ZIP entries must live under cats/' }
 if ($legacyEntries -match '__pycache__|\.pyc$') { throw 'legacy ZIP contains byte code' }
 if ($extensionEntries -notcontains 'blender_manifest.toml') { throw 'extension ZIP must contain blender_manifest.toml at its root' }
+if (($extensionEntries | Sort-Object -Unique).Count -ne $extensionEntries.Count) { throw 'extension ZIP contains duplicate entries' }
 if ($extensionEntries -notcontains '__init__.py') { throw 'extension ZIP must contain the module files at its root' }
 if ($extensionEntries | Where-Object { $_ -like "$identifier/*" }) { throw "extension ZIP must not wrap the payload in $identifier/" }
 if ($extensionEntries -match '__pycache__|\.pyc$') { throw 'extension ZIP contains byte code' }

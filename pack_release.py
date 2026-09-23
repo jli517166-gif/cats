@@ -76,7 +76,6 @@ def main():
         for path, relative in files:
             archive.write(path, 'cats/' + relative)
     with zipfile.ZipFile(extension, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        archive.write(MANIFEST, 'blender_manifest.toml')
         for path, relative in files:
             archive.write(path, relative)
 
@@ -87,18 +86,21 @@ def main():
         handle.write('\n'.join(lines) + '\n')
 
     # --- verification -------------------------------------------------------------------------
-    payload = len([1 for _, relative in files if relative != 'blender_manifest.toml'])
+    payload = len(files)
     with zipfile.ZipFile(legacy) as archive:
         names = [n for n in archive.namelist() if not n.endswith('/')]
         assert archive.testzip() is None, 'legacy archive is corrupt'
+        assert len(names) == len(set(names)), 'legacy archive contains duplicate entries'
         assert all(n.startswith('cats/') for n in names), 'legacy entries must live under cats/'
         assert 'cats/__init__.py' in names, 'legacy archive lacks cats/__init__.py'
-        assert payload in (len(names), len(names) + 1), 'legacy payload count mismatch'
+        assert len(names) == payload, 'legacy payload count mismatch'
         print('LEGACY   entries=%d root=cats/ pycache=%d' % (
             len(names), len([n for n in names if '__pycache__' in n or n.endswith('.pyc')])))
     with zipfile.ZipFile(extension) as archive:
         names = [n for n in archive.namelist() if not n.endswith('/')]
         assert archive.testzip() is None, 'extension archive is corrupt'
+        assert len(names) == len(set(names)), 'extension archive contains duplicate entries'
+        assert len(names) == payload, 'extension payload count mismatch'
         assert 'blender_manifest.toml' in names, 'manifest must sit at the ZIP root'
         assert '__init__.py' in names, 'module files must sit at the ZIP root, not in a sub folder'
         assert not any(n.startswith(identifier + '/') for n in names), \
