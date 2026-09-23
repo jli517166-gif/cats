@@ -18,11 +18,18 @@
 ## 测试
 
 ```powershell
-# 静态检查（秒级，任何改动都该跑）
-& "<blender python>" tests\code_quality.py
-# 修复矩阵 / 模型批次 / 算子扫描（在 work\tests 下的驱动器，需真实模型）
+# 无私有模型的完整回归：语法、兼容层、70 格合成矩阵、导出往返
+& .\tests\run_all.ps1
+
+# 加一组真实模型批次
+& .\tests\run_all.ps1 -RealModelList .\tests\models_pmx.txt
+
+# 96 个算子扫描（需要可用的真实模型测试环境）
+& .\tests\drive_fulltest.ps1 -Model mmd -MaxRuns 40
 ```
 改动必须提供：矩阵 70/70、批次 0 PROBLEM、扫描 0 EXCEPTION。
+
+报告缺陷时请使用 Issue 模板，必须附 Blender 完整版本、模型格式、最小复现步骤和系统控制台完整日志。
 
 ## 代码约定
 
@@ -31,6 +38,7 @@
 * **任何改变几何的功能默认关闭**（现有开关：`scene.repair_mmd_geometry_cleanup`）。
 * 涉及 Blender API 版本差异时改 `tools/compat.py`，不要散落在业务代码里。
 * 一次提交只做一件事：重构与功能修改不要混在一起。
+* 版本号遵循 `VERSIONING.md`；不要在普通功能提交中提前创建发布标签。
 
 ## 新增骨骼命名支持
 

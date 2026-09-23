@@ -1,0 +1,76 @@
+name: 缺陷报告
+description: 报告 CATS Blender 5.2 LTS 分支中的可复现问题
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本分支只验证 Blender 5.2 LTS。请先在系统控制台中复现一次，并粘贴完整报错。
+  - type: input
+    id: addon_version
+    attributes:
+      label: CATS 版本或提交
+      placeholder: 例如 5.0.0 / 617f6da
+    validations:
+      required: true
+  - type: input
+    id: blender_version
+    attributes:
+      label: Blender 完整版本
+      description: 从 Help → About Blender 复制版本号和构建哈希。
+      placeholder: 例如 5.2.0 LTS, hash fbe622...
+    validations:
+      required: true
+  - type: dropdown
+    id: model_format
+    attributes:
+      label: 模型格式
+      options:
+        - PMX/PMD
+        - FBX
+        - VRM
+        - XPS
+        - BLEND
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 最小复现步骤
+      description: 写清导入方式、按钮、选中对象和开关状态。
+      placeholder: |
+        1. 启动 Blender 5.2 LTS
+        2. 导入……
+        3. 点击……
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期结果与实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: console_log
+    attributes:
+      label: 系统控制台完整日志
+      description: Window → Toggle System Console；从操作开始处复制到 Traceback 结尾，不要只截最后一行。
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: model_details
+    attributes:
+      label: 模型信息与可共享样本
+      description: 提供骨骼/顶点/材质/形态键数量和模型来源。不要上传无权公开的模型，可改用最小脱敏样本。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 截图或其他证据
+      description: 可拖入修复前后截图、性能 JSON 或导出结果。
+
