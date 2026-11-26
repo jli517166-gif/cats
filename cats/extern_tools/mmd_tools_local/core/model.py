@@ -88,7 +88,12 @@ class Model:
             scene.link_object(armObj)
         armObj.lock_rotation = armObj.lock_location = armObj.lock_scale = [True, True, True]
         armObj.show_x_ray = True
-        armObj.draw_type = 'WIRE'
+        # `draw_type` is a compatibility alias for Object.display_type on Blender 2.80+.
+        # Writing the legacy 'WIRE' value there draws the armature as wireframe and makes
+        # every bone invisible in the viewport (they stay in the bone list), so only do
+        # this on the Blender versions that actually had a separate draw_type.
+        if bpy.app.version < (2, 80, 0):
+            armObj.draw_type = 'WIRE'
 
         if add_root_bone:
             bone_name = u'全ての親'

@@ -106,7 +106,7 @@ class PMXImporter:
             assert(len(self.__meshObj.data.shape_keys.key_blocks) > 1)
             return
         self.__targetScene.active_object = self.__meshObj
-        bpy.ops.object.shape_key_add()
+        bpy.ops.object.shape_key_add(from_mix=False)
 
     def __importVertexGroup(self):
         vgroups = self.__meshObj.vertex_groups
@@ -168,9 +168,10 @@ class PMXImporter:
             return
 
         self.__createBasisShapeKey()
-        sdefC = self.__meshObj.shape_key_add(name='mmd_sdef_c')
-        sdefR0 = self.__meshObj.shape_key_add(name='mmd_sdef_r0')
-        sdefR1 = self.__meshObj.shape_key_add(name='mmd_sdef_r1')
+        # SDEF centers are stored as data, not as active facial deformation.
+        sdefC = self.__newNeutralShapeKey('mmd_sdef_c')
+        sdefR0 = self.__newNeutralShapeKey('mmd_sdef_r0')
+        sdefR1 = self.__newNeutralShapeKey('mmd_sdef_r1')
         for i, pv in self.__sdefVertices.items():
             w = pv.weight.weights
             sdefC.data[i].co = Vector(w.c).xzy * self.__scale
@@ -653,12 +654,18 @@ class PMXImporter:
                     materials[mi].show_transparent_back = False
                     mi_skip = mi
 
+    def __newNeutralShapeKey(self, name):
+        """Read PMX morph offsets from the basis so new keys cannot accumulate mixed poses."""
+        key = self.__meshObj.shape_key_add(name=name, from_mix=False)
+        key.value = 0.0
+        return key
+
     def __importVertexMorphs(self):
         mmd_root = self.__root.mmd_root
         categories = self.CATEGORIES
         self.__createBasisShapeKey()
         for morph in (x for x in self.__model.morphs if isinstance(x, pmx.VertexMorph)):
-            shapeKey = self.__meshObj.shape_key_add(name=morph.name)
+            shapeKey = self.__newNeutralShapeKey(morph.name)
             vtx_morph = mmd_root.vertex_morphs.add()
             vtx_morph.name = morph.name
             vtx_morph.name_e = morph.name_e

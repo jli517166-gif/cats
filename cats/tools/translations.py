@@ -46,25 +46,34 @@ maintained_translation_overrides = {
         "ModelSettings.section.protection": "Protection",
         "ModelSettings.section.custom": "Repair Items",
         "Scene.repair_model_scope.label": "Repair Scope",
-        "Scene.repair_model_scope.desc": "Choose which repair preset Fix Model runs",
-        "Scene.repair_model_scope.full.label": "Full Repair",
-        "Scene.repair_model_scope.full.desc": "Run the full model repair pipeline",
+        "Scene.repair_model_scope.desc": "Choose the repair preset. Each preset checks rest axes on detected FBX/XPS rigs without animation, constraints, or poses.",
+        "Scene.repair_model_scope.full.label": "Full Repair (Export)",
+        "Scene.repair_model_scope.full.desc": "Prepare for export and merge or remove bones. Use Safe Rig Repair to retain the original bones.",
         "Scene.repair_model_scope.safe.label": "Safe Rig Repair",
-        "Scene.repair_model_scope.safe.desc": "Repair the rig while keeping IK FK constraints and physics safer",
+        "Scene.repair_model_scope.safe.desc": "Keep all original bones, IK/FK, and physics. Correct verified rest axes on unanimated FBX/XPS rigs.",
+        "Scene.repair_model_scope.axes.label": "Bone Axes Only",
+        "Scene.repair_model_scope.axes.desc": "Align verified humanoid and FBX accessory bones on a rig with no pose, constraints or animation",
+        "FixArmature.axes.protected": "Bone axes kept because this rig has constraints, animation or a pose",
+        "FixArmature.axes.result": "Aligned %d of %d verified joint axes",
+        "Scene.repair_model_scope.simple.label": "Simple Skeleton",
+        "Scene.repair_model_scope.simple.desc": "Keep main and essential deform bones; remove IK/FK controls and merge helper weights",
+        "Scene.repair_model_scope.simple.no_controls": "Simple Skeleton removes IK/FK bones and constraints",
         "Scene.repair_model_scope.armature.label": "Armature Only",
-        "Scene.repair_model_scope.armature.desc": "Repair bone names hierarchy and binding without material edits",
+        "Scene.repair_model_scope.armature.desc": "Standardize names, hierarchy and binding for export. This can merge or remove bones.",
         "Scene.repair_model_scope.weights.label": "Weights Only",
         "Scene.repair_model_scope.weights.desc": "Repair vertex groups and armature binding with minimal scene cleanup",
         "Scene.repair_model_scope.materials.label": "Materials Only",
-        "Scene.repair_model_scope.materials.desc": "Repair materials shaders and faulty UV coordinates only",
+        "Scene.repair_model_scope.materials.desc": "Repair shaders and UVs, and check verified rest axes on FBX/XPS rigs",
         "Scene.repair_model_scope.cleanup.label": "Cleanup Only",
-        "Scene.repair_model_scope.cleanup.desc": "Remove unused objects and optional physics helpers without changing the rig",
+        "Scene.repair_model_scope.cleanup.desc": "Remove unused objects and optional physics helpers, and check verified rest axes on FBX/XPS rigs",
         "Scene.repair_model_scope.custom.label": "Custom",
         "Scene.repair_model_scope.custom.desc": "Use the individual repair switches below",
         "Scene.repair_model_type.label": "Model Type",
         "Scene.repair_model_type.desc": "Choose the model family used by model specific repair steps",
         "Scene.repair_model_type.auto.label": "Auto Detect",
-        "Scene.repair_model_type.auto.desc": "Detect MMD VRM Source and FBX style repairs automatically",
+        "Scene.repair_model_type.auto.desc": "Select one repair profile using the imported file type or the rig's own metadata",
+        "ExportModel.unity_humanoid.label": "Unity Humanoid Export Rig",
+        "ExportModel.unity_humanoid.desc": "Standardize MMD humanoid names and joint chains on the FBX export copy while keeping the working rig",
         "Scene.repair_model_type.mmd.label": "MMD PMX PMD",
         "Scene.repair_model_type.mmd.desc": "Prefer MMD morph shader and bone handling",
         "Scene.repair_model_type.vrm.label": "VRM",
@@ -81,6 +90,15 @@ maintained_translation_overrides = {
         "Scene.repair_preserve_fk.desc": "Protect FK and control bones during repair",
         "Scene.repair_preserve_constraints.label": "Preserve Constraints",
         "Scene.repair_preserve_constraints.desc": "Protect bones used by existing constraints",
+        "ModelSettings.section.geometry": "Optional Geometry Changes",
+        "Scene.repair_separate_mmd_overlays.label": "Separate Coincident MMD Faces",
+        "Scene.repair_separate_mmd_overlays.desc": "Separate coincident MMD layers; this can add vertices",
+        "Scene.repair_remove_duplicate_shadows.label": "Remove Duplicate Hair Shadows",
+        "Scene.repair_remove_duplicate_shadows.desc": "Remove textureless FBX hair-shadow geometry that duplicates another surface",
+        "Scene.repair_apply_geometry_modifiers.label": "Apply Geometry Modifiers During Join",
+        "Scene.repair_apply_geometry_modifiers.desc": "Allow mesh join to apply Mirror or Decimate and remove Subdivision; this can change geometry or shape keys",
+        "Scene.repair_simple_join_meshes.label": "Join Compatible Meshes",
+        "Scene.repair_simple_join_meshes.desc": "Reduce skinned renderer count in Simple Skeleton while keeping faces and vertices",
         "Scene.repair_rename_bones.label": "Rename Bones",
         "Scene.repair_rename_bones.desc": "Standardize bone names while preserving vertex group weights",
         "Scene.repair_weights.label": "Repair Weights",
@@ -97,30 +115,40 @@ maintained_translation_overrides = {
         "Scene.repair_uvs.desc": "Replace invalid UV coordinates that can break textures",
         "Scene.repair_model_specific.label": "Model Specific Fixes",
         "Scene.repair_model_specific.desc": "Enable MMD VRM Source and FBX specific handling",
+        "ImportAnyModel.error.vrmFailed": "This VRM could not be imported. The file may forbid editing (licence) or use an unsupported VRM version.",
     },
     "cn_CN": {
         "ModelSettings.section.protection": "保护",
         "ModelSettings.section.custom": "修复项目",
         "Scene.repair_model_scope.label": "修复范围",
-        "Scene.repair_model_scope.desc": "选择修复模型执行的修复预设",
-        "Scene.repair_model_scope.full.label": "完整修复",
-        "Scene.repair_model_scope.full.desc": "执行完整模型修复流程",
-        "Scene.repair_model_scope.safe.label": "安全骨架修复",
-        "Scene.repair_model_scope.safe.desc": "更安全地保留 IK FK 约束和物理",
+        "Scene.repair_model_scope.desc": "选择修复预设。各预设均检查识别出的无动画、无约束、静置 FBX/XPS 骨架。",
+        "Scene.repair_model_scope.full.label": "完整修复（导出，可能删骨）",
+        "Scene.repair_model_scope.full.desc": "为导出整理模型，可能合并或删除骨骼。需保留原骨骼时请选择安全骨架修复。",
+        "Scene.repair_model_scope.safe.label": "安全骨架修复（保骨）",
+        "Scene.repair_model_scope.safe.desc": "保留原骨骼、IK/FK 和物理，对无动画的 FBX/XPS 校正可验证的静置骨轴",
+        "Scene.repair_model_scope.axes.label": "仅校正骨轴（保骨）",
+        "Scene.repair_model_scope.axes.desc": "校正有明确依据的人形骨与 FBX 辅助骨，适用于无约束、无动画且处于静置的骨架",
+        "FixArmature.axes.protected": "骨架已有约束、动画或姿势，已保留原轴向",
+        "FixArmature.axes.result": "已校正 %d 根骨轴，共检查 %d 个关节",
+        "Scene.repair_model_scope.simple.label": "简单骨架",
+        "Scene.repair_model_scope.simple.desc": "保留主骨架和必要形变骨，移除 IK/FK 控制骨并融合辅助骨权重",
+        "Scene.repair_model_scope.simple.no_controls": "简单骨架会移除 IK/FK 骨骼和约束",
         "Scene.repair_model_scope.armature.label": "仅骨架",
-        "Scene.repair_model_scope.armature.desc": "只修复骨骼命名 层级和绑定",
+        "Scene.repair_model_scope.armature.desc": "为导出规范骨骼命名、层级和绑定，可能合并或删除骨骼",
         "Scene.repair_model_scope.weights.label": "仅权重",
         "Scene.repair_model_scope.weights.desc": "修复顶点组和骨架绑定",
         "Scene.repair_model_scope.materials.label": "仅材质",
-        "Scene.repair_model_scope.materials.desc": "只修复材质 着色器和异常 UV",
+        "Scene.repair_model_scope.materials.desc": "修复材质、着色器和异常 UV，并检查 FBX/XPS 的静置骨轴",
         "Scene.repair_model_scope.cleanup.label": "仅清理",
-        "Scene.repair_model_scope.cleanup.desc": "清理无用对象 不改动骨架",
+        "Scene.repair_model_scope.cleanup.desc": "清理无用对象，并检查 FBX/XPS 的静置骨轴",
         "Scene.repair_model_scope.custom.label": "自定义",
         "Scene.repair_model_scope.custom.desc": "使用下方单独修复开关",
         "Scene.repair_model_type.label": "模型类型",
         "Scene.repair_model_type.desc": "选择模型专用修复参考的模型类型",
         "Scene.repair_model_type.auto.label": "自动识别",
-        "Scene.repair_model_type.auto.desc": "自动识别 MMD VRM Source 和 FBX 类修复",
+        "Scene.repair_model_type.auto.desc": "根据导入格式或当前骨架的元数据选择模型专用修复",
+        "ExportModel.unity_humanoid.label": "Unity 人形骨架",
+        "ExportModel.unity_humanoid.desc": "在 MMD 的 FBX 导出副本中整理人形骨名和主骨链，保留工作场景的原绑定",
         "Scene.repair_model_type.mmd.label": "MMD PMX PMD",
         "Scene.repair_model_type.mmd.desc": "优先使用 MMD 表情 材质和骨骼处理",
         "Scene.repair_model_type.vrm.label": "VRM",
@@ -137,6 +165,15 @@ maintained_translation_overrides = {
         "Scene.repair_preserve_fk.desc": "修复时保护 FK 和控制骨",
         "Scene.repair_preserve_constraints.label": "保留约束",
         "Scene.repair_preserve_constraints.desc": "保护现有约束正在使用的骨骼",
+        "ModelSettings.section.geometry": "可选几何修改",
+        "Scene.repair_separate_mmd_overlays.label": "分离 MMD 重叠面",
+        "Scene.repair_separate_mmd_overlays.desc": "分离处在同一位置的 MMD 面层，可能增加顶点",
+        "Scene.repair_remove_duplicate_shadows.label": "移除重复头发阴影",
+        "Scene.repair_remove_duplicate_shadows.desc": "仅移除与其他表面重复且没有贴图的 FBX 头发阴影几何",
+        "Scene.repair_apply_geometry_modifiers.label": "合并网格时处理几何修改器",
+        "Scene.repair_apply_geometry_modifiers.desc": "允许合并时应用镜像或精简并移除细分，可能改变几何或形态键",
+        "Scene.repair_simple_join_meshes.label": "合并兼容网格",
+        "Scene.repair_simple_join_meshes.desc": "在简易骨架模式下减少蒙皮渲染器数量，保留顶点和面",
         "Scene.repair_rename_bones.label": "重命名骨骼",
         "Scene.repair_rename_bones.desc": "标准化骨骼名称并保留顶点组权重",
         "Scene.repair_weights.label": "修复权重",
@@ -153,6 +190,7 @@ maintained_translation_overrides = {
         "Scene.repair_uvs.desc": "修复可能破坏贴图的异常 UV 坐标",
         "Scene.repair_model_specific.label": "模型专用修复",
         "Scene.repair_model_specific.desc": "启用 MMD VRM Source 和 FBX 专用处理",
+        "ImportAnyModel.error.vrmFailed": "该 VRM 无法导入：文件可能禁止编辑（版权保护）或使用了不受支持的 VRM 版本。",
     },
 }
 
@@ -261,23 +299,23 @@ def update_ui(self, context):
 
 
 def get_language_from_settings():
-    # Load settings file
+    """Select a language even when preferences are missing or unreadable during registration."""
     try:
         with open(settings_file, encoding="utf8") as file:
             settings_data = json.load(file)
     except FileNotFoundError:
         print("SETTINGS FILE NOT FOUND!")
         return
-    except json.decoder.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         print("ERROR FOUND IN SETTINGS FILE")
         return
 
-    if not settings_data:
+    if not isinstance(settings_data, dict) or not settings_data:
         print("NO DATA IN SETTINGS FILE")
         return
 
     lang = settings_data.get("ui_lang")
-    if not lang or "auto" in lang.lower():
+    if not isinstance(lang, str) or not lang or "auto" in lang.lower():
         return normalize_language(locale)
 
     return normalize_language(lang)
@@ -285,7 +323,7 @@ def get_language_from_settings():
 
 def reload_scripts():
     for mod in addon_utils.modules():
-        if mod.bl_info['name'] == 'Cats Blender Plugin':
+        if getattr(mod, 'bl_info', {}).get('name') == 'Cats Blender Plugin':
             # importlib.reload(mod)
             # bpy.ops.wm.addon_enable(module=mod.__name__)
             # bpy.ops.preferences.addon_disable(module=mod.__name__)

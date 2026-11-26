@@ -1,4 +1,4 @@
-﻿import bpy
+import bpy
 
 from .main import ToolPanel
 from .. import globs

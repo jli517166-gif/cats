@@ -82,10 +82,13 @@ class AddShapeButton(bpy.types.Operator):
         shapes = [x[0] for x in Common.get_shapekeys_decimation_list(self, context)]
         count = len(shapes)
 
-        if count > 1 and shapes.index(shape) == count - 1:
+        # the selection can point at a shape key that is not in the decimation whitelist
+        # (e.g. after another operator renamed the shape keys) - never index unchecked
+        if count > 1 and shape in shapes and shapes.index(shape) == count - 1:
             context.scene.add_shape_key = shapes[count - 2]
 
-        ignore_shapes.append(shape)
+        if shape and shape not in ignore_shapes:
+            ignore_shapes.append(shape)
 
         return {'FINISHED'}
 
@@ -127,7 +130,8 @@ class RemoveShapeButton(bpy.types.Operator):
     shape_name = bpy.props.StringProperty()
 
     def execute(self, context):
-        ignore_shapes.remove(self.shape_name)
+        if self.shape_name in ignore_shapes:
+            ignore_shapes.remove(self.shape_name)
 
         return {'FINISHED'}
 
@@ -142,7 +146,8 @@ class RemoveMeshButton(bpy.types.Operator):
     mesh_name = bpy.props.StringProperty()
 
     def execute(self, context):
-        ignore_meshes.remove(self.mesh_name)
+        if self.mesh_name in ignore_meshes:
+            ignore_meshes.remove(self.mesh_name)
 
         return {'FINISHED'}
 

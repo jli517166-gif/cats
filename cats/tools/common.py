@@ -1,4 +1,4 @@
-﻿# MIT License
+# MIT License
 
 # Copyright (c) 2017 GiveMeAllYourCats
 
@@ -37,6 +37,7 @@ from html.parser import HTMLParser
 from html.entities import name2codepoint
 
 from . import common as Common
+from . import compat as Compat
 # REMOVED: from . import supporter as Supporter
 from . import decimation as Decimation
 from . import translate as Translate
@@ -59,11 +60,36 @@ from mmd_tools_local.panels import view_prop as mmd_view_prop
 
 
 def version_2_79_or_older():
-    return bpy.app.version < (2, 80)
+    return Compat.version_before((2, 80))
+
+
+def refresh_view_layer():
+    """Force the view layer to drop slots of objects that were removed from the data-base.
+
+    Blender 5.x keeps stale ``None`` entries in ``ViewLayer.objects`` after
+    ``bpy.data.objects.remove(..., do_unlink=True)`` until the view layer is updated.
+    """
+    if version_2_79_or_older():
+        return
+    try:
+        bpy.context.view_layer.update()
+    except (AttributeError, RuntimeError):
+        pass
 
 
 def get_objects():
-    return bpy.context.scene.objects if version_2_79_or_older() else bpy.context.view_layer.objects
+    if version_2_79_or_older():
+        return bpy.context.scene.objects
+
+    objects = bpy.context.view_layer.objects
+    # Never hand out a collection containing stale None slots (Blender 5.x behaviour),
+    # otherwise every caller that iterates the result crashes with AttributeError.
+    for obj in objects:
+        if obj is None:
+            refresh_view_layer()
+            objects = bpy.context.view_layer.objects
+            break
+    return objects
 
 
 class SavedData:
@@ -193,13 +219,35 @@ def unselect_all():
         select(obj, False)
 
 
+def is_in_view_layer(obj):
+    """True when the object can be selected / activated in the current view layer.
+
+    Object.select_set() and view_layer.objects.active raise a RuntimeError for objects that
+    are not part of the active view layer (excluded collection, other scene, ...). CATS walks
+    whole hierarchies, so it has to tolerate that instead of aborting with a traceback.
+    """
+    if obj is None:
+        return False
+    if version_2_79_or_older():
+        return True
+    try:
+        return obj.name in bpy.context.view_layer.objects
+    except Exception:
+        return False
+
+
 def set_active(obj, skip_sel=False):
+    if obj is None:
+        return
     if not skip_sel:
         select(obj)
     if version_2_79_or_older():
         bpy.context.scene.objects.active = obj
     else:
-        bpy.context.view_layer.objects.active = obj
+        try:
+            bpy.context.view_layer.objects.active = obj
+        except RuntimeError:
+            pass
 
 
 def get_active():
@@ -209,25 +257,41 @@ def get_active():
 
 
 def select(obj, sel=True):
+    if obj is None:
+        return
     if sel:
         hide(obj, False)
     if version_2_79_or_older():
         obj.select = sel
     else:
-        obj.select_set(sel)
+        try:
+            obj.select_set(sel)
+        except RuntimeError:
+            # not in the active view layer - nothing to select
+            pass
 
 
 def is_selected(obj):
+    if obj is None:
+        return False
     if version_2_79_or_older():
         return obj.select
-    return obj.select_get()
+    try:
+        return obj.select_get()
+    except RuntimeError:
+        return False
 
 
 def hide(obj, val=True):
+    if obj is None:
+        return
     if hasattr(obj, 'hide'):
         obj.hide = val
     if not version_2_79_or_older():
-        obj.hide_set(val)
+        try:
+            obj.hide_set(val)
+        except RuntimeError:
+            pass
 
 
 def is_hidden(obj):
@@ -266,14 +330,22 @@ def set_default_stage():
 
     # Remove rigidbody collections, as they cause issues if they are not in the view_layer
     if not version_2_79_or_older() and bpy.context.scene.remove_rigidbodies_joints:
-        print('Collections:')
-        for collection in bpy.data.collections:
-            print(' ' + collection.name, collection.name.lower())
-            if 'rigidbody' in collection.name.lower():
-                print('DELETE')
-                for obj in collection.objects:
-                    delete(obj)
+        # MMD models can carry thousands of rigid body / joint objects (this file had ~9200).
+        # They are removed in bulk and the view layer is refreshed once at the end - deleting
+        # them one by one with a depsgraph update each time took hours.
+        for collection in list(bpy.data.collections):
+            if 'rigidbody' not in collection.name.lower():
+                continue
+            objects = bpy.data.objects
+            for obj in list(collection.objects):
+                existing = objects.get(obj.name)
+                if existing is not None:
+                    objects.remove(existing, do_unlink=True)
+            try:
                 bpy.data.collections.remove(collection)
+            except (RuntimeError, ReferenceError):
+                pass
+        refresh_view_layer()
 
     unhide_all()
     unselect_all()
@@ -312,12 +384,6 @@ def apply_modifier(mod, as_shapekey=False):
         bpy.ops.object.modifier_apply(modifier=mod.name)
 
 
-def remove_bone(find_bone):
-    armature = get_armature()
-    switch('EDIT')
-    for bone in armature.data.edit_bones:
-        if bone.name == find_bone:
-            armature.data.edit_bones.remove(bone)
 
 
 def remove_empty():
@@ -330,106 +396,14 @@ def remove_empty():
         unselect_all()
 
 
-def get_bone_angle(p1, p2):
-    try:
-        ret = degrees((p1.head - p1.tail).angle(p2.head - p2.tail))
-    except ValueError:
-        ret = 0
-
-    return ret
 
 
-def remove_unused_vertex_groups(ignore_main_bones=False):
-    remove_count = 0
-    unselect_all()
-    for mesh in get_meshes_objects(mode=2):
-        mesh.update_from_editmode()
-
-        vgroup_used = {i: False for i, k in enumerate(mesh.vertex_groups)}
-
-        for v in mesh.data.vertices:
-            for g in v.groups:
-                if g.weight > 0.0:
-                    vgroup_used[g.group] = True
-
-        for i, used in sorted(vgroup_used.items(), reverse=True):
-            if not used:
-                if ignore_main_bones and mesh.vertex_groups[i].name in Bones.dont_delete_these_main_bones:
-                    continue
-                mesh.vertex_groups.remove(mesh.vertex_groups[i])
-                remove_count += 1
-    return remove_count
 
 
-def remove_unused_vertex_groups_of_mesh(mesh):
-    remove_count = 0
-    unselect_all()
-    mesh.update_from_editmode()
-
-    vgroup_used = {i: False for i, k in enumerate(mesh.vertex_groups)}
-
-    for v in mesh.data.vertices:
-        for g in v.groups:
-            if g.weight > 0.0:
-                vgroup_used[g.group] = True
-
-    for i, used in sorted(vgroup_used.items(), reverse=True):
-        if not used:
-            mesh.vertex_groups.remove(mesh.vertex_groups[i])
-            remove_count += 1
-    return remove_count
 
 
-def find_center_vector_of_vertex_group(mesh, vertex_group):
-    data = mesh.data
-    verts = data.vertices
-    verts_in_group = []
-
-    for vert in verts:
-        i = vert.index
-        try:
-            if mesh.vertex_groups[vertex_group].weight(i) > 0:
-                verts_in_group.append(vert)
-        except RuntimeError:
-            # vertex is not in the group
-            pass
-
-    # Find the average vector point of the vertex cluster
-    divide_by = len(verts_in_group)
-    total = Vector()
-
-    if divide_by == 0:
-        return False
-
-    for vert in verts_in_group:
-        total += vert.co
-
-    average = total / divide_by
-
-    return average
 
 
-def vertex_group_exists(mesh_name, bone_name):
-    mesh = get_objects().get(mesh_name)
-    if not mesh or mesh.type != 'MESH':
-        return False
-
-    group = mesh.vertex_groups.get(bone_name)
-    if group is None:
-        return False
-
-    data = mesh.data
-    verts = data.vertices
-
-    for vert in verts:
-        i = vert.index
-        try:
-            group.weight(i)
-            return True
-        except:
-            pass
-
-    return False
 
 
 def get_meshes(self, context):
@@ -528,63 +502,15 @@ def get_meshes_decimation(self, context):
     return bpy.types.Object.Enum
 
 
-def get_bones_head(self, context):
-    return get_bones(names=['Head'])
 
 
-def get_bones_eye_l(self, context):
-    return get_bones(names=['Eye_L', 'EyeReturn_L'])
 
 
-def get_bones_eye_r(self, context):
-    return get_bones(names=['Eye_R', 'EyeReturn_R'])
 
 
-def get_bones_merge(self, context):
-    return get_bones(armature_name=bpy.context.scene.merge_armature_into)
 
 
 # names - The first object will be the first one in the list. So the first one has to be the one that exists in the most models
-def get_bones(names=None, armature_name=None, check_list=False):
-    if not names:
-        names = []
-    if not armature_name:
-        armature_name = bpy.context.scene.armature
-
-    choices = []
-    armature = get_armature(armature_name=armature_name)
-
-    if not armature:
-        bpy.types.Object.Enum = choices
-        return bpy.types.Object.Enum
-
-    # print("")
-    # print("START DEBUG UNICODE")
-    # print("")
-    for bone in armature.data.bones:
-        # print(bone.name)
-        try:
-            # 1. Will be returned by context.scene
-            # 2. Will be shown in lists
-            # 3. will be shown in the hover description (below description)
-            choices.append((bone.name, bone.name, bone.name))
-        except UnicodeDecodeError:
-            print("ERROR", bone.name)
-
-    choices.sort(key=lambda x: tuple(x[0].lower()))
-
-    choices2 = []
-    for name in names:
-        if name in armature.data.bones and choices[0][0] != name:
-            choices2.append((name, name, name))
-
-    if not check_list:
-        for choice in choices:
-            choices2.append(choice)
-
-    bpy.types.Object.Enum = choices2
-
-    return bpy.types.Object.Enum
 
 
 def get_shapekeys_mouth_ah(self, context):
@@ -687,46 +613,18 @@ def get_shapekeys(context, names, is_mouth, no_basis, decimation, return_list):
     return bpy.types.Object.Enum
 
 
-def fix_armature_names(armature_name=None):
-    if not armature_name:
-        armature_name = bpy.context.scene.armature
-    base_armature = get_armature(armature_name=bpy.context.scene.merge_armature_into)
-    merge_armature = get_armature(armature_name=bpy.context.scene.merge_armature)
-
-    # Armature should be named correctly (has to be at the end because of multiple armatures)
-    armature = get_armature(armature_name=armature_name)
-    armature.name = 'Armature'
-    if not armature.data.name.startswith('Armature'):
-        Translate.update_dictionary(armature.data.name)
-        armature.data.name = 'Armature (' + Translate.translate(armature.data.name, add_space=True)[0] + ')'
-
-    # Reset the armature lists
-    try:
-        bpy.context.scene.armature = armature.name
-    except TypeError:
-        pass
-
-    try:
-        if base_armature:
-            bpy.context.scene.merge_armature_into = base_armature.name
-    except TypeError:
-        pass
-
-    try:
-        if merge_armature:
-            bpy.context.scene.merge_armature = merge_armature.name
-    except TypeError:
-        pass
 
 
-def get_texture_sizes(self, context):
-    bpy.types.Object.Enum = [
-        ("1024", "1024 (low)", "1024"),
-        ("2048", "2048 (medium)", "2048"),
-        ("4096", "4096 (high)", "4096")
-    ]
 
-    return bpy.types.Object.Enum
+
+def is_bound_to_armature(mesh, armature_name):
+    """True when *mesh* is deformed by the given armature through an Armature modifier."""
+    if mesh is None or mesh.type != 'MESH' or not armature_name:
+        return False
+    for mod in mesh.modifiers:
+        if mod.type == 'ARMATURE' and mod.object is not None and mod.object.name == armature_name:
+            return True
+    return False
 
 
 def get_meshes_objects(armature_name=None, mode=0, check=True, visible_only=False):
@@ -745,11 +643,18 @@ def get_meshes_objects(armature_name=None, mode=0, check=True, visible_only=Fals
     for ob in get_objects():
         if ob.type == 'MESH':
             if mode == 0 or mode == 5:
-                if ob.parent:
-                    if ob.parent.type == 'ARMATURE' and ob.parent.name == armature_name:
-                        meshes.append(ob)
-                    elif ob.parent.parent and ob.parent.parent.type == 'ARMATURE' and ob.parent.parent.name == armature_name:
-                        meshes.append(ob)
+                if ob.parent and (
+                        (ob.parent.type == 'ARMATURE' and ob.parent.name == armature_name)
+                        or (ob.parent.parent and ob.parent.parent.type == 'ARMATURE'
+                            and ob.parent.parent.name == armature_name)):
+                    meshes.append(ob)
+                elif is_bound_to_armature(ob, armature_name):
+                    # Many models (Rigify rigs, downloaded .blend files) keep their meshes
+                    # unparented and only bind them with an Armature modifier. They are part of
+                    # the model all the same - they weight vertices to the bones, so leaving them
+                    # out made the weight steps treat their vertex groups as unused and delete the
+                    # bones behind them (thousands of vertices ended up without any bone).
+                    meshes.append(ob)
 
             elif mode == 1:
                 if not ob.parent:
@@ -793,7 +698,8 @@ def get_meshes_objects(armature_name=None, mode=0, check=True, visible_only=Fals
     return meshes
 
 
-def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_shape_keys=True):
+def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_shape_keys=True,
+                check_meshes=True, exclude_meshes=()):
     # Modes:
     # 0 - Join all meshes
     # 1 - Join selected only
@@ -803,10 +709,15 @@ def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_s
         armature_name = bpy.context.scene.armature
 
     # Get meshes to join
-    meshes_to_join = get_meshes_objects(armature_name=armature_name, mode=3 if mode == 1 else 0)
+    meshes_to_join = [mesh for mesh in get_meshes_objects(
+        armature_name=armature_name, mode=3 if mode == 1 else 0, check=check_meshes)
+        if mesh not in exclude_meshes]
     if not meshes_to_join:
         reset_context_scenes()
         return None
+    saved_order_is_current = (
+        len(meshes_to_join) == 1
+        and shapekey_order_matches_saved(meshes_to_join[0].name))
 
     set_default_stage()
     unselect_all()
@@ -860,7 +771,7 @@ def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_s
     else:
         print('NO MESH COMBINED!')
     # Delete meshes that somehow weren't deleted. Both pre and post join mesh deletion methods are needed!
-    for mesh in get_meshes_objects(armature_name=armature_name):
+    for mesh in get_meshes_objects(armature_name=armature_name, check=check_meshes):
         if mesh.name == active_mesh_name:
             set_active(mesh)
         elif mesh.name in meshes_to_join:
@@ -870,12 +781,12 @@ def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_s
     mesh = get_active()
     if mesh:
         # If its the only mesh in the armature left, rename it to Body
-        if len(get_meshes_objects(armature_name=armature_name)) == 1:
+        if len(get_meshes_objects(armature_name=armature_name, check=check_meshes)) == 1:
             mesh.name = 'Body'
         mesh.parent_type = 'OBJECT'
         repair_mesh(mesh, armature_name)
 
-        if repair_shape_keys:
+        if repair_shape_keys and not saved_order_is_current:
             repair_shapekey_order(mesh.name)# 浼间箮鏈夐棶棰橈紝瀵艰嚧鍗℃
     reset_context_scenes()
     # Update the material list of the Material Combiner
@@ -884,371 +795,132 @@ def join_meshes(armature_name=None, mode=0, apply_transformations=True, repair_s
     return mesh
 
 
-def repair_mesh(mesh, armature_name):
-    mesh.parent_type = 'OBJECT'
-    armature = get_armature(armature_name=armature_name)
-    if armature:
-        matrix_world = mesh.matrix_world.copy()
-        mesh.parent = armature
-        mesh.matrix_world = matrix_world
-    # Remove duplicate armature modifiers
-    mod_count = 0
-    for mod in list(mesh.modifiers):
-        mod.show_expanded = False
-        if mod.type == 'ARMATURE':
-            mod_count += 1
-            if mod_count > 1:
-                mesh.modifiers.remove(mod)
-                continue
-            mod.object = armature
-            mod.show_viewport = True
-    # Add armature mod if there is none
-    if mod_count == 0:
-        mod = mesh.modifiers.new("Armature", 'ARMATURE')
-        mod.object = armature
-    print("repair_mesh is over!")
-
-
-def _mesh_weight_map(mesh, group):
-    weights = {}
-    if not mesh or not group:
-        return weights
-
-    for vertex in mesh.data.vertices:
-        try:
-            weight = group.weight(vertex.index)
-        except RuntimeError:
-            continue
-        if weight > 0.0:
-            weights[vertex.index] = min(max(weight, 0.0), 1.0)
-    return weights
-
-
-def _merge_vertex_group_into(mesh, source_group, target_group):
-    if not mesh or not source_group or not target_group or source_group.index == target_group.index:
-        return 0
-
-    changed = 0
-    source_weights = _mesh_weight_map(mesh, source_group)
-    for vertex_index, source_weight in source_weights.items():
-        try:
-            target_weight = target_group.weight(vertex_index)
-        except RuntimeError:
-            target_weight = 0.0
-        target_group.add([vertex_index], min(source_weight + target_weight, 1.0), 'REPLACE')
-        changed += 1
-
-    mesh.vertex_groups.remove(source_group)
-    return changed
-
-
-def _merge_duplicate_bone_vertex_groups(mesh, bone_names):
-    if not mesh or not bone_names:
-        return 0
-
-    changed = 0
-    exact_names = set(bone_names)
-    case_map = {name.casefold(): name for name in bone_names}
-    for group in list(mesh.vertex_groups):
-        if group.name in exact_names:
-            continue
-
-        target_name = case_map.get(group.name.casefold())
-        if not target_name or target_name == group.name:
-            continue
-
-        target_group = mesh.vertex_groups.get(target_name)
-        if target_group:
-            changed += _merge_vertex_group_into(mesh, group, target_group)
-        else:
-            group.name = target_name
-            changed += 1
-
-    return changed
-
-
-def _normalize_deform_vertex_weights(mesh, deform_group_names):
-    if not mesh or not deform_group_names:
-        return 0
-
-    deform_groups = [group for group in mesh.vertex_groups if group.name in deform_group_names]
-    if not deform_groups:
-        return 0
-
-    changed = 0
-    deform_indices = {group.index for group in deform_groups}
-    index_to_group = {group.index: group for group in deform_groups}
-    normalized = []
-
-    for vertex in mesh.data.vertices:
-        current = []
-        total = 0.0
-        for assignment in vertex.groups:
-            if assignment.group not in deform_indices:
-                continue
-            weight = min(max(assignment.weight, 0.0), 1.0)
-            if weight <= 0.0:
-                continue
-            current.append((assignment.group, weight))
-            total += weight
-
-        if total <= 0.0:
-            continue
-
-        if abs(total - 1.0) <= 0.0005 and all(abs(weight - min(max(weight, 0.0), 1.0)) <= 0.0005 for _, weight in current):
-            continue
-
-        for group_index, weight in current:
-            normalized.append((index_to_group[group_index], vertex.index, weight / total))
-
-    for group, vertex_index, weight in normalized:
-        group.add([vertex_index], weight, 'REPLACE')
-        changed += 1
-
-    return changed
-
-
-def repair_armature_binding(armature=None, normalize_weights=True):
-    if not armature:
-        armature = get_armature()
-    if not armature or armature.type != 'ARMATURE':
-        return {'meshes': 0, 'weight_updates': 0, 'group_updates': 0, 'deform_bones': 0}
-
-    armature_name = armature.name
-    bone_names = {bone.name for bone in armature.data.bones}
-    weighted_bone_names = set()
-    stats = {'meshes': 0, 'weight_updates': 0, 'group_updates': 0, 'deform_bones': 0}
-
-    switch('OBJECT')
-    meshes = []
-    for mesh in get_meshes_objects(armature_name=armature_name, mode=0, check=False):
-        if mesh not in meshes:
-            meshes.append(mesh)
-    for mesh in get_meshes_objects(mode=2, check=False):
-        if mesh in meshes:
-            continue
-        if any(mod.type == 'ARMATURE' and mod.object == armature for mod in mesh.modifiers):
-            meshes.append(mesh)
-
-    for mesh in meshes:
-        if not mesh or mesh.type != 'MESH':
-            continue
-
-        stats['meshes'] += 1
-        mesh.update_from_editmode()
-        repair_mesh(mesh, armature_name)
-        stats['group_updates'] += _merge_duplicate_bone_vertex_groups(mesh, bone_names)
-        mesh.data.update()
-
-        mesh_bone_groups = {group.name for group in mesh.vertex_groups if group.name in bone_names}
-        for vertex in mesh.data.vertices:
-            for assignment in vertex.groups:
-                if assignment.weight <= 0.0:
-                    continue
-                if assignment.group < len(mesh.vertex_groups):
-                    group_name = mesh.vertex_groups[assignment.group].name
-                    if group_name in mesh_bone_groups:
-                        weighted_bone_names.add(group_name)
-
-        if normalize_weights:
-            stats['weight_updates'] += _normalize_deform_vertex_weights(mesh, mesh_bone_groups)
-            mesh.data.update()
-
-    if weighted_bone_names:
-        switch('OBJECT')
-        for bone in armature.data.bones:
-            if bone.name in weighted_bone_names and not bone.use_deform:
-                bone.use_deform = True
-                stats['deform_bones'] += 1
-
-    print('repair_armature_binding:', stats)
-    return stats
-
-
-def _fold_fullwidth_ascii(text):
-    folded = []
-    for char in str(text):
-        code = ord(char)
-        if code == 0x3000:
-            folded.append(' ')
-        elif 0xFF01 <= code <= 0xFF5E:
-            folded.append(chr(code - 0xFEE0))
-        else:
-            folded.append(char)
-    return ''.join(folded)
-
-
-def _control_bone_key(name):
-    key = _fold_fullwidth_ascii(name).casefold()
-    key = re.sub(r'[\s\-.|:]+', '_', key)
-    return key.strip('_')
-
-
-def is_ik_fk_control_bone_name(name, preserve_ik=True, preserve_fk=True, preserve_controls=True):
-    key = _control_bone_key(name)
-    compact = key.replace('_', '')
-    if not compact:
-        return False
-
-    ik_tokens = ('ik', 'legik')
-    fk_tokens = ('fk',)
-    control_tokens = (
-        'ctrl', 'ctl', 'control', 'controller', 'dummy',
-        'target', 'pole', 'parentnode', 'controlnode', 'root', 'center',
-        'centre', 'groove', 'waistcancel', 'handdummy',
-        '全ての親', '全親', '親', '操作', '補助', 'グルーブ',
-    )
-    if preserve_ik and any(token in key or token in compact for token in ik_tokens):
-        return True
-    if preserve_fk and any(token in key or token in compact for token in fk_tokens):
-        return True
-    if preserve_controls and any(token in key or token in compact for token in control_tokens):
-        return True
-    return False
-
-
-def _constraint_target_bones(constraint, armature):
-    names = set()
-    target = getattr(constraint, 'target', None)
-    if target and target.type == 'ARMATURE' and target != armature:
-        return names
-
-    for attr in ('subtarget', 'pole_subtarget'):
-        value = getattr(constraint, attr, '')
-        if value:
-            names.add(value)
-    return names
-
-
-def _pose_constraint_is_ik_fk_related(
-        pose_bone,
-        constraint,
-        armature,
-        protected_names=None,
-        preserve_ik=True,
-        preserve_fk=True,
-        preserve_constraints=True):
-    if protected_names is None:
-        protected_names = set()
-
-    if preserve_constraints:
-        return True
-    if preserve_ik and constraint.type == 'IK':
-        return True
-    if is_ik_fk_control_bone_name(pose_bone.name, preserve_ik, preserve_fk, preserve_fk):
-        return True
-    if is_ik_fk_control_bone_name(constraint.name, preserve_ik, preserve_fk, preserve_fk):
-        return True
-
-    for target_name in _constraint_target_bones(constraint, armature):
-        if target_name in protected_names:
-            return True
-        if is_ik_fk_control_bone_name(target_name, preserve_ik, preserve_fk, preserve_fk):
-            return True
-    return False
-
-
-def _armature_bone_names(armature):
-    if not armature:
-        return []
-    if armature.mode == 'EDIT':
-        return [bone.name for bone in armature.data.edit_bones]
-    return [bone.name for bone in armature.data.bones]
-
-
-def get_ik_fk_control_bone_names(armature=None, preserve_ik=True, preserve_fk=True, preserve_constraints=True):
-    if not armature:
-        armature = get_armature()
-    if not armature or armature.type != 'ARMATURE':
-        return set()
-
-    protected = {
-        name for name in _armature_bone_names(armature)
-        if is_ik_fk_control_bone_name(name, preserve_ik, preserve_fk, preserve_fk)
-    }
-
-    if armature.pose:
-        for pose_bone in armature.pose.bones:
-            if is_ik_fk_control_bone_name(pose_bone.name, preserve_ik, preserve_fk, preserve_fk):
-                protected.add(pose_bone.name)
-            for constraint in pose_bone.constraints:
-                target_names = _constraint_target_bones(constraint, armature)
-                is_ik_constraint = preserve_ik and constraint.type == 'IK'
-                has_named_control = (
-                    is_ik_fk_control_bone_name(constraint.name, preserve_ik, preserve_fk, preserve_fk)
-                    or any(is_ik_fk_control_bone_name(target_name, preserve_ik, preserve_fk, preserve_fk)
-                           for target_name in target_names)
-                )
-                if preserve_constraints or is_ik_constraint or has_named_control:
-                    protected.add(pose_bone.name)
-                    protected.update(target_names)
-                if is_ik_constraint:
-                    continue
-                if is_ik_fk_control_bone_name(constraint.name, preserve_ik, preserve_fk, preserve_fk):
-                    continue
-                for target_name in target_names:
-                    if is_ik_fk_control_bone_name(target_name, preserve_ik, preserve_fk, preserve_fk):
-                        protected.add(target_name)
-
-    return protected
-
-
-def snapshot_bone_parenting(armature=None, bone_names=None):
-    if not armature:
-        armature = get_armature()
-    if not armature or armature.type != 'ARMATURE':
-        return {}
-
-    wanted = set(bone_names) if bone_names is not None else None
-    bones = armature.data.edit_bones if armature.mode == 'EDIT' else armature.data.bones
-    parents = {}
-    for bone in bones:
-        if wanted is not None and bone.name not in wanted:
-            continue
-        parents[bone.name] = bone.parent.name if bone.parent else None
-    return parents
-
-
-def restore_bone_parenting(armature=None, parent_snapshot=None):
-    if not parent_snapshot:
-        return 0
-    if not armature:
-        armature = get_armature()
-    if not armature or armature.type != 'ARMATURE':
-        return 0
-
-    pre_mode = armature.mode
-    set_active(armature)
-    switch('EDIT')
-
-    edit_bones = armature.data.edit_bones
-    restored = 0
-    for bone_name, parent_name in parent_snapshot.items():
-        bone = edit_bones.get(bone_name)
-        if not bone:
-            continue
-
-        parent = edit_bones.get(parent_name) if parent_name else None
-        if parent_name and not parent:
-            continue
-
-        ancestor = parent
-        cycle = False
-        while ancestor:
-            if ancestor == bone:
-                cycle = True
-                break
-            ancestor = ancestor.parent
-        if cycle:
-            continue
-
-        if bone.parent != parent:
-            bone.parent = parent
-            restored += 1
-
-    if pre_mode != 'EDIT':
-        switch(pre_mode)
-    return restored
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# image name -> does its alpha carry transparency (textures are read once, not once per material)
+_ALPHA_TRANSPARENCY_CACHE = {}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# Names that belong to helper bones (twist bones, skin fixes, IK/FK controls, dummies). When a
+# standard limb name is missing, the chain is walked upwards and these are skipped - the model's
+# real limb bone sits above/below them.
+HELPER_BONE_PATTERN = re.compile(
+    r'(twist|fix|dummy|shadow|helper|adj|ctrl|control|ik_|_ik|fk_|_fk|pole|skn_|ctr_|q_|j_|seg|'
+    r'キャンセル|捩|補助|錘|ダミー|シャドウ)', re.IGNORECASE)
+
+LIMB_CHAINS = (
+    ('Left wrist', ('Left elbow', 'Left arm')),
+    ('Right wrist', ('Right elbow', 'Right arm')),
+    ('Left ankle', ('Left knee', 'Left leg')),
+    ('Right ankle', ('Right knee', 'Right leg')),
+)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# 3ds Max Biped rigs (FBX rips of game models) name their bones "Bip001 L UpperArm",
+# "Bip002 L Calf", ... The repair only knows MMD names, so such a rig kept its Biped names and its
+# bone orientation was never fixed. Mapping the keywords covers every BipXXX rig at once.
+BIPED_SIDES = {'l': 'Left', 'left': 'Left', 'r': 'Right', 'right': 'Right'}
+BIPED_KEYWORDS = {
+    'pelvis': 'Hips',
+    'hips': 'Hips',
+    'spine': 'Spine',
+    'spine1': 'Chest',
+    'spine2': 'Upper Chest',
+    'spine3': 'Upper Chest',
+    'neck': 'Neck',
+    'neck1': 'Neck',
+    'head': 'Head',
+    'head1': 'Head',
+    'clavicle': 'shoulder',
+    'upperarm': 'arm',
+    'forearm': 'elbow',
+    'hand': 'wrist',
+    'thigh': 'leg',
+    'calf': 'knee',
+    'foot': 'ankle',
+    'toe': 'toe',
+    'toe0': 'toe',
+}
+BIPED_FINGERS = {
+    'finger0': 'Thumb',
+    'finger1': 'IndexFinger',
+    'finger2': 'MiddleFinger',
+    'finger3': 'RingFinger',
+    'finger4': 'LittleFinger',
+}
+BIPED_RE = re.compile(r'^bip\s*\d+[\s_]*(.*)$', re.IGNORECASE)
+
+
+
+
+
+
+
+
 
 
 def apply_transforms(armature_name=None):
@@ -1272,6 +944,8 @@ def apply_transforms(armature_name=None):
 def apply_all_transforms():
 
     def apply_transforms_with_children(parent):
+        if not is_in_view_layer(parent):
+            return
         unselect_all()
         set_active(parent)
         switch('OBJECT')
@@ -1378,22 +1052,35 @@ def separate_by_shape_keys(context, mesh):
     bpy.ops.mesh.select_mode(type="VERT")
     bpy.ops.mesh.select_all(action='DESELECT')
 
-    switch('OBJECT')
-    selected_count = 0
-    max_count = 0
-    if has_shapekeys(mesh):
-        for kb in mesh.data.shape_keys.key_blocks:
-            for i, (v0, v1) in enumerate(zip(kb.relative_key.data, kb.data)):
-                max_count += 1
-                if v0.co != v1.co:
-                    mesh.data.vertices[i].select = True
-                    selected_count += 1
+    # Work on the edit mesh: writing Mesh.vertices[i].select from object mode is not
+    # reliably picked up when entering edit mode again, which made the following INVERT
+    # end up with an empty selection ("Nothing selected" from bpy.ops.mesh.separate).
+    import bmesh
 
-    if not selected_count or selected_count == max_count:
+    if not has_shapekeys(mesh):
+        switch('OBJECT')
         return False
 
-    switch('EDIT')
+    moved = set()
+    for kb in mesh.data.shape_keys.key_blocks:
+        for i, (v0, v1) in enumerate(zip(kb.relative_key.data, kb.data)):
+            if v0.co != v1.co:
+                moved.add(i)
+
+    bm = bmesh.from_edit_mesh(mesh.data)
+    for vert in bm.verts:
+        vert.select = vert.index in moved
+    bm.select_flush(True)
+    bmesh.update_edit_mesh(mesh.data)
+
+    if not moved or len(moved) == len(bm.verts):
+        switch('OBJECT')
+        return False
+
     bpy.ops.mesh.select_all(action='INVERT')
+    if not any(vert.select for vert in bmesh.from_edit_mesh(mesh.data).verts):
+        switch('OBJECT')
+        return False
 
     bpy.ops.mesh.separate(type='SELECTED')
 
@@ -1426,23 +1113,35 @@ def separate_by_cats_protection(context, mesh):
     bpy.ops.mesh.select_mode(type="VERT")
     bpy.ops.mesh.select_all(action='DESELECT')
 
-    switch('OBJECT')
-    selected_count = 0
-    max_count = 0
-    if has_shapekeys(mesh):
-        for kb in mesh.data.shape_keys.key_blocks:
-            if kb.name == 'Basis Original':
-                for i, (v0, v1) in enumerate(zip(kb.relative_key.data, kb.data)):
-                    max_count += 1
-                    if v0.co != v1.co:
-                        mesh.data.vertices[i].select = True
-                        selected_count += 1
+    # Same reasoning as separate_by_shape_keys: select on the edit mesh so the selection
+    # really survives the mode switches.
+    import bmesh
 
-    if not selected_count or selected_count == max_count:
+    if not has_shapekeys(mesh):
+        switch('OBJECT')
         return False
 
-    switch('EDIT')
+    moved = set()
+    for kb in mesh.data.shape_keys.key_blocks:
+        if kb.name == 'Basis Original':
+            for i, (v0, v1) in enumerate(zip(kb.relative_key.data, kb.data)):
+                if v0.co != v1.co:
+                    moved.add(i)
+
+    bm = bmesh.from_edit_mesh(mesh.data)
+    for vert in bm.verts:
+        vert.select = vert.index in moved
+    bm.select_flush(True)
+    bmesh.update_edit_mesh(mesh.data)
+
+    if not moved or len(moved) == len(bm.verts):
+        switch('OBJECT')
+        return False
+
     bpy.ops.mesh.select_all(action='INVERT')
+    if not any(vert.select for vert in bmesh.from_edit_mesh(mesh.data).verts):
+        switch('OBJECT')
+        return False
 
     bpy.ops.mesh.separate(type='SELECTED')
 
@@ -1525,12 +1224,31 @@ def separate_by_verts():
         bpy.ops.object.mode_set(mode='OBJECT')
 
 
+def _set_scene_bone_prop(prop_name, bone_names):
+    """Point one of the scene bone drop-downs at the first of *bone_names* that really exists.
+
+    ``get_bones_*`` always returns every bone of the armature (the requested names first), so
+    blindly taking its first entry made the eye/head drop-downs point at an unrelated bone - for
+    example ``_dummy_LS.L`` on an unfixed MMD model - which then made the eye tracking operator
+    fail with a confusing error message.
+    """
+    armature = get_armature()
+    if not armature:
+        return None
+    for bone_name in bone_names:
+        if bone_name in armature.data.bones:
+            try:
+                setattr(bpy.context.scene, prop_name, bone_name)
+            except (TypeError, ValueError):
+                return None
+            return bone_name
+    return None
+
+
 def reset_context_scenes():
-    head_bones = get_bones_head(None, bpy.context)
-    if len(head_bones) > 0:
-        bpy.context.scene.head = head_bones[0][0]
-        bpy.context.scene.eye_left = get_bones_eye_l(None, bpy.context)[0][0]
-        bpy.context.scene.eye_right = get_bones_eye_r(None, bpy.context)[0][0]
+    _set_scene_bone_prop('head', ['Head'])
+    _set_scene_bone_prop('eye_left', ['Eye_L', 'EyeReturn_L'])
+    _set_scene_bone_prop('eye_right', ['Eye_R', 'EyeReturn_R'])
 
     meshes = get_meshes(None, bpy.context)
     if len(meshes) > 0:
@@ -1543,7 +1261,28 @@ def reset_context_scenes():
             bpy.context.scene.merge_mesh = mesh
 
 
-def save_shapekey_order(mesh_name):
+def _idprop_to_dict(value):
+    """Return a *copy* of an ID property group as a plain python dict.
+
+    Keeping a live IDPropertyGroup reference around while ``id['KEY'] = ...`` is
+    assigned back to the same ID frees the old group, so every later read through the
+    stale python reference is a use-after-free (hard crash in Blender 5.x).
+    """
+    if not value:
+        return {}
+    to_dict = getattr(value, 'to_dict', None)
+    if callable(to_dict):
+        try:
+            return to_dict()
+        except (TypeError, ValueError):
+            pass
+    try:
+        return dict(value)
+    except (TypeError, ValueError):
+        return {}
+
+
+def save_shapekey_order(mesh_name, force=False):
     mesh = get_objects()[mesh_name]
     armature = get_armature()
 
@@ -1551,10 +1290,7 @@ def save_shapekey_order(mesh_name):
         return
 
     # Get current custom data
-    custom_data = armature.get('CUSTOM')
-    if not custom_data:
-        # print('NEW DATA!')
-        custom_data = {}
+    custom_data = _idprop_to_dict(armature.get('CUSTOM'))
 
     # Create shapekey order
     shape_key_order = []
@@ -1563,7 +1299,7 @@ def save_shapekey_order(mesh_name):
             shape_key_order.append(shapekey.name)
 
     # Check if there is already a shapekey order
-    if custom_data.get('shape_key_order'):
+    if custom_data.get('shape_key_order') and not force:
         # print('SHAPEKEY ORDER ALREADY EXISTS!')
         # print(custom_data['shape_key_order'])
         old_len = len(custom_data.get('shape_key_order'))
@@ -1586,26 +1322,41 @@ def save_shapekey_order(mesh_name):
 
 
 def repair_shapekey_order(mesh_name):
-    # Get current custom data
     armature = get_armature()
-    custom_data = armature.get('CUSTOM')
-    if not custom_data:
-        custom_data = {}
+    if not armature:
+        return
+
+    # Get current custom data (plain dict copy - see _idprop_to_dict)
+    custom_data = _idprop_to_dict(armature.get('CUSTOM'))
 
     # Extract shape keys from string
     shape_key_order = custom_data.get('shape_key_order')
     if not shape_key_order:
-        custom_data['shape_key_order'] = []
-        armature['CUSTOM'] = custom_data
+        shape_key_order = []
+    elif type(shape_key_order) is str:
+        shape_key_order = [shape_name for shape_name in shape_key_order.split(',,,')]
 
-    if type(shape_key_order) is str:
-        shape_key_order_temp = []
-        for shape_name in shape_key_order.split(',,,'):
-            shape_key_order_temp.append(shape_name)
-        custom_data['shape_key_order'] = shape_key_order_temp
-        armature['CUSTOM'] = custom_data
+    custom_data['shape_key_order'] = list(shape_key_order)
+    armature['CUSTOM'] = custom_data
+
     sort_shape_keys(mesh_name, custom_data['shape_key_order'])
     print("repair_shapekey_order is over!")
+
+
+def shapekey_order_matches_saved(mesh_name):
+    """Return whether a mesh already has the armature's saved key order."""
+    mesh = get_objects().get(mesh_name)
+    armature = get_armature()
+    if not mesh or not armature or not has_shapekeys(mesh):
+        return False
+    custom_data = _idprop_to_dict(armature.get('CUSTOM'))
+    saved_order = custom_data.get('shape_key_order')
+    if isinstance(saved_order, str):
+        saved_order = saved_order.split(',,,')
+    if not saved_order:
+        return False
+    current_order = [key.name for key in mesh.data.shape_keys.key_blocks]
+    return current_order == list(saved_order)
 
 
 def update_shapekey_orders():
@@ -1613,7 +1364,7 @@ def update_shapekey_orders():
         shape_key_order_translated = []
 
         # Get current custom data
-        custom_data = armature.get('CUSTOM')
+        custom_data = _idprop_to_dict(armature.get('CUSTOM'))
         if not custom_data:
             continue
         order = custom_data.get('shape_key_order')
@@ -1642,9 +1393,10 @@ def sort_shape_keys(mesh_name, shape_key_order=None):
         return
     set_active(mesh)
     key_blocks = mesh.data.shape_keys.key_blocks
-    # 1. 鏋勫缓鏈熸湜鐨勯『搴忓垪琛紙涓庡師閫昏緫瀹屽叏涓€鑷达級
+    # Blender keeps the first (reference) key in place, even if it is not named Basis.
+    basis_name = key_blocks[0].name
     order = [
-        'Basis',
+        basis_name,
         'vrc.blink_left',
         'vrc.blink_right',
         'vrc.lowerlid_left',
@@ -1666,9 +1418,12 @@ def sort_shape_keys(mesh_name, shape_key_order=None):
         'vrc.v_th',
         'Basis Original'
     ]
-    for i, key in enumerate(key_blocks):
+    for key in key_blocks:
         key_order.append(key.name)
-    # 杩藉姞鑷畾涔夊舰鐘堕敭椤哄簭锛堜繚鎸佸師閫昏緫锛?
+    # Keep the caller's explicit category order ahead of the remaining keys.
+    for shape in shape_key_order or ():
+        if shape not in order and shape != basis_name:
+            order.append(shape)
     if key_order != []:
         for shape in key_order:
             if shape not in order:
@@ -1680,30 +1435,34 @@ def sort_shape_keys(mesh_name, shape_key_order=None):
         if name in key_blocks:
             existing_order.append(name)
 
-    # 3. 瀹夊叏鍦扮Щ鍔ㄦ瘡涓舰鐘堕敭鍒扮洰鏍囦綅缃?
+    # Repaired models normally enter this function with every key already in
+    # the requested order. Avoid RNA collection searches, progress updates and
+    # active-index writes for hundreds of keys when there is nothing to move.
+    if key_order == existing_order:
+        mesh.active_shape_key_index = 0
+        return
+
+    # shape_key_move only swaps adjacent keys. Count the required swaps before
+    # mutating anything, so the limit cannot leave a half-sorted stack.
+    max_steps = 3000
+    indices = [key_blocks.find(name) for name in existing_order]
+    needed_steps = sum(indices[i] > indices[j]
+                       for i in range(len(indices)) for j in range(i + 1, len(indices)))
+    if needed_steps > max_steps:
+        print('Shape key order unchanged: %d moves exceed the %d-step budget.'
+              % (needed_steps, max_steps))
+        return
+
     wm = bpy.context.window_manager
     wm.progress_begin(0, len(existing_order))
-
-    for target_index, target_name in enumerate(existing_order):
-        # 鎵惧埌璇ュ舰鐘堕敭褰撳墠鐨勭储寮?
-        current_index = key_blocks.find(target_name)
-        if current_index == -1:
-            continue
-
-        # 濡傛灉宸插湪姝ｇ‘浣嶇疆锛屽垯璺宠繃
-        if current_index == target_index:
+    try:
+        for target_index, target_name in enumerate(existing_order):
+            current_index = key_blocks.find(target_name)
+            mesh.active_shape_key_index = current_index
+            Compat.move_active_shape_key_to(mesh, target_index)
             wm.progress_update(target_index + 1)
-            continue
-
-        # 璁剧疆娲诲姩褰㈢姸閿?
-        mesh.active_shape_key_index = current_index
-        # 鍏堢Щ鍒版渶椤剁
-        bpy.ops.object.shape_key_move(type='TOP')
-            # 鍐嶅悜涓嬬Щ鍔ㄥ埌鐩爣浣嶇疆
-        for _ in range(target_index):
-            bpy.ops.object.shape_key_move(type='DOWN')
-        wm.progress_update(target_index + 1)
-    wm.progress_end()
+    finally:
+        wm.progress_end()
 
     # 4. 閲嶇疆娲诲姩绱㈠紩
     mesh.active_shape_key_index = 0
@@ -1761,24 +1520,24 @@ def sort_shape_keys_Older(mesh_name, shape_key_order=None):
                 index_diff = (index - new_index)
 
                 if new_index >= len(mesh.data.shape_keys.key_blocks):
-                    bpy.ops.object.shape_key_move(type='BOTTOM')
+                    Compat.move_active_shape_key('BOTTOM')
                     break
 
                 position_correct = False
                 if 0 <= index_diff <= (new_index - 1):
                     while position_correct is False:
                         if mesh.active_shape_key_index != new_index:
-                            bpy.ops.object.shape_key_move(type='UP')
+                            Compat.move_active_shape_key('UP')
                         else:
                             position_correct = True
                 else:
                     if mesh.active_shape_key_index > new_index:
-                        bpy.ops.object.shape_key_move(type='TOP')
+                        Compat.move_active_shape_key('TOP')
 
                     position_correct = False
                     while position_correct is False:
                         if mesh.active_shape_key_index != new_index:
-                            bpy.ops.object.shape_key_move(type='DOWN')
+                            Compat.move_active_shape_key('DOWN')
                         else:
                             position_correct = True
 
@@ -1792,43 +1551,10 @@ def sort_shape_keys_Older(mesh_name, shape_key_order=None):
     wm.progress_end()
 
 
-def isEmptyGroup(group_name):
-    mesh = get_objects().get('Body')
-    if mesh is None:
-        return True
-    vgroup = mesh.vertex_groups.get(group_name)
-    if vgroup is None:
-        return True
-
-    for vert in mesh.data.vertices:
-        for group in vert.groups:
-            if group.group == vgroup.index:
-                if group.weight > 0:
-                    return False
-
-    return True
 
 
-def removeEmptyGroups(obj, thres=0):
-    z = []
-    for v in obj.data.vertices:
-        for g in v.groups:
-            if g.weight > thres:
-                if g not in z:
-                    z.append(obj.vertex_groups[g.group])
-    for r in obj.vertex_groups:
-        if r not in z:
-            obj.vertex_groups.remove(r)
 
 
-def removeZeroVerts(obj, thres=0):
-    for v in obj.data.vertices:
-        z = []
-        for g in v.groups:
-            if not g.weight > thres:
-                z.append(g)
-        for r in z:
-            obj.vertex_groups[g.group].remove([v.index])
 
 
 def delete_hierarchy(parent):
@@ -1847,6 +1573,10 @@ def delete_hierarchy(parent):
     objs = bpy.data.objects
     for obj in to_delete:
         objs.remove(objs[obj.name], do_unlink=True)
+    # No refresh_view_layer() here on purpose: the view layer may keep a stale None slot for
+    # a removed object and get_objects() cleans that up lazily. Forcing a depsgraph update
+    # after every single removal makes bulk deletions (thousands of rigid body objects)
+    # take hours.
 
 
 def delete(obj):
@@ -1856,6 +1586,7 @@ def delete(obj):
 
     objs = bpy.data.objects
     objs.remove(objs[obj.name], do_unlink=True)
+    # see delete_hierarchy(): the stale view layer slot is cleaned up lazily by get_objects()
 
 
 def days_between(d1, d2, time_format):
@@ -1864,91 +1595,8 @@ def days_between(d1, d2, time_format):
     return abs((d2 - d1).days)
 
 
-def delete_bone_constraints(
-        armature_name=None,
-        protect_ik_fk=False,
-        preserve_ik=True,
-        preserve_fk=True,
-        preserve_constraints=True):
-    if not armature_name:
-        armature_name = bpy.context.scene.armature
-
-    armature = get_armature(armature_name=armature_name)
-    switch('POSE')
-
-    protected_names = get_ik_fk_control_bone_names(
-        armature,
-        preserve_ik=preserve_ik,
-        preserve_fk=preserve_fk,
-        preserve_constraints=preserve_constraints
-    ) if protect_ik_fk else set()
-    for bone in armature.pose.bones:
-        if len(bone.constraints) > 0:
-            for constraint in list(bone.constraints):
-                if protect_ik_fk and _pose_constraint_is_ik_fk_related(
-                        bone,
-                        constraint,
-                        armature,
-                        protected_names,
-                        preserve_ik=preserve_ik,
-                        preserve_fk=preserve_fk,
-                        preserve_constraints=preserve_constraints):
-                    continue
-                bone.constraints.remove(constraint)
-
-    switch('EDIT')
 
 
-def delete_zero_weight(armature_name=None, ignore='', preserve_ik=True, preserve_fk=True, preserve_constraints=True):
-    if not armature_name:
-        armature_name = bpy.context.scene.armature
-
-    armature = get_armature(armature_name=armature_name)
-    switch('EDIT')
-
-    protected_bone_names = get_ik_fk_control_bone_names(
-        armature,
-        preserve_ik=preserve_ik,
-        preserve_fk=preserve_fk,
-        preserve_constraints=preserve_constraints
-    )
-    bone_names_to_work_on = set([bone.name for bone in armature.data.edit_bones])
-
-    bone_name_to_edit_bone = dict()
-    for edit_bone in armature.data.edit_bones:
-        bone_name_to_edit_bone[edit_bone.name] = edit_bone
-
-    vertex_group_names_used = set()
-    vertex_group_name_to_objects_having_same_named_vertex_group = dict()
-    for objects in get_meshes_objects(armature_name=armature_name):
-        vertex_group_id_to_vertex_group_name = dict()
-        for vertex_group in objects.vertex_groups:
-            vertex_group_id_to_vertex_group_name[vertex_group.index] = vertex_group.name
-            if vertex_group.name not in vertex_group_name_to_objects_having_same_named_vertex_group:
-                vertex_group_name_to_objects_having_same_named_vertex_group[vertex_group.name] = set()
-            vertex_group_name_to_objects_having_same_named_vertex_group[vertex_group.name].add(objects)
-        for vertex in objects.data.vertices:
-            for group in vertex.groups:
-                if group.weight > 0:
-                    vertex_group_names_used.add(vertex_group_id_to_vertex_group_name.get(group.group))
-
-    not_used_bone_names = bone_names_to_work_on - vertex_group_names_used
-
-    count = 0
-    for bone_name in not_used_bone_names:
-        if bone_name in protected_bone_names or is_ik_fk_control_bone_name(bone_name, preserve_ik, preserve_fk, preserve_fk):
-            continue
-        if not bpy.context.scene.keep_end_bones or not is_end_bone(bone_name, armature_name):
-            if bone_name not in Bones.dont_delete_these_bones and 'Root_' not in bone_name and bone_name != ignore:
-                armature.data.edit_bones.remove(bone_name_to_edit_bone[bone_name])  # delete bone
-                count += 1
-                if bone_name in vertex_group_name_to_objects_having_same_named_vertex_group:
-                    for objects in vertex_group_name_to_objects_having_same_named_vertex_group[bone_name]:  # delete vertex groups
-                        vertex_group = objects.vertex_groups.get(bone_name)
-                        if vertex_group is not None:
-                            objects.vertex_groups.remove(vertex_group)
-
-    return count
 
 
 def remove_unused_objects():
@@ -1992,81 +1640,10 @@ def remove_no_user_objects():
     #         bpy.data.materials.remove(block)
 
 
-def is_end_bone(name, armature_name):
-    armature = get_armature(armature_name=armature_name)
-    end_bone = armature.data.edit_bones.get(name)
-    if end_bone and end_bone.parent and len(end_bone.parent.children) == 1:
-        return True
-    return False
 
 
-def correct_bone_positions(armature_name=None):
-    if not armature_name:
-        armature_name = bpy.context.scene.armature
-    armature = get_armature(armature_name=armature_name)
 
-    upper_chest = armature.data.edit_bones.get('Upper Chest')
-    chest = armature.data.edit_bones.get('Chest')
-    neck = armature.data.edit_bones.get('Neck')
-    head = armature.data.edit_bones.get('Head')
-    if chest and neck:
-        if upper_chest and bpy.context.scene.keep_upper_chest:
-            chest.tail = upper_chest.head
-            upper_chest.tail = neck.head
-        else:
-            chest.tail = neck.head
-    if neck and head:
-        neck.tail = head.head
 
-    if 'Left shoulder' in armature.data.edit_bones:
-        if 'Left arm' in armature.data.edit_bones:
-            if 'Left elbow' in armature.data.edit_bones:
-                if 'Left wrist' in armature.data.edit_bones:
-                    shoulder = armature.data.edit_bones.get('Left shoulder')
-                    arm = armature.data.edit_bones.get('Left arm')
-                    elbow = armature.data.edit_bones.get('Left elbow')
-                    wrist = armature.data.edit_bones.get('Left wrist')
-                    shoulder.tail = arm.head
-                    arm.tail = elbow.head
-                    elbow.tail = wrist.head
-
-    if 'Right shoulder' in armature.data.edit_bones:
-        if 'Right arm' in armature.data.edit_bones:
-            if 'Right elbow' in armature.data.edit_bones:
-                if 'Right wrist' in armature.data.edit_bones:
-                    shoulder = armature.data.edit_bones.get('Right shoulder')
-                    arm = armature.data.edit_bones.get('Right arm')
-                    elbow = armature.data.edit_bones.get('Right elbow')
-                    wrist = armature.data.edit_bones.get('Right wrist')
-                    shoulder.tail = arm.head
-                    arm.tail = elbow.head
-                    elbow.tail = wrist.head
-
-    if 'Left leg' in armature.data.edit_bones:
-        if 'Left knee' in armature.data.edit_bones:
-            if 'Left ankle' in armature.data.edit_bones:
-                leg = armature.data.edit_bones.get('Left leg')
-                knee = armature.data.edit_bones.get('Left knee')
-                ankle = armature.data.edit_bones.get('Left ankle')
-
-                if 'Left leg 2' in armature.data.edit_bones:
-                    leg = armature.data.edit_bones.get('Left leg 2')
-
-                leg.tail = knee.head
-                knee.tail = ankle.head
-
-    if 'Right leg' in armature.data.edit_bones:
-        if 'Right knee' in armature.data.edit_bones:
-            if 'Right ankle' in armature.data.edit_bones:
-                leg = armature.data.edit_bones.get('Right leg')
-                knee = armature.data.edit_bones.get('Right knee')
-                ankle = armature.data.edit_bones.get('Right ankle')
-
-                if 'Right leg 2' in armature.data.edit_bones:
-                    leg = armature.data.edit_bones.get('Right leg 2')
-
-                leg.tail = knee.head
-                knee.tail = ankle.head
 
 
 dpi_scale = 3
@@ -2185,141 +1762,18 @@ def get_tricount(obj):
     return len(bmesh_mesh.faces)
 
 
-def get_bone_orientations(armature):
-    x_cord = 0
-    y_cord = 1
-    z_cord = 2
-    fbx = False
-    # armature = get_armature()
-    #
-    # for index, bone in enumerate(armature.pose.bones):
-    #     if 'Head' in bone.name:
-    #     #if index == 5:
-    #         bone_pos = bone.matrix
-    #         print(bone_pos)
-    #         world_pos = armature.matrix_world * bone.matrix
-    #         print(world_pos)
-    #         print(bone_pos[0][0], world_pos[0][0])
-    #         if round(abs(bone_pos[0][0]), 4) != round(abs(world_pos[0][0]), 4):
-    #             z_cord = 1
-    #             y_cord = 2
-    #             fbx = True
-    #             break
-
-    return x_cord, y_cord, z_cord, fbx
 
 
-def clean_material_names(mesh):
-    for j, mat in enumerate(mesh.material_slots):
-        if mat.name.endswith('.001'):
-            mesh.active_material_index = j
-            mesh.active_material.name = mat.name[:-4]
-        if mat.name.endswith(('. 001', ' .001')):
-            mesh.active_material_index = j
-            mesh.active_material.name = mat.name[:-5]
 
 
-def mix_weights(mesh, vg_from, vg_to, mix_strength=1.0, mix_mode='ADD', delete_old_vg=True):
-    mesh.active_shape_key_index = 0
-
-    from_group = mesh.vertex_groups.get(vg_from)
-    to_group = mesh.vertex_groups.get(vg_to)
-    if not from_group or not to_group:
-        return
-
-    from_index = from_group.index
-    to_index = to_group.index
-    updates = []
-    removals = []
-
-    for vertex in mesh.data.vertices:
-        from_weight = 0.0
-        to_weight = 0.0
-        has_from = False
-        has_to = False
-
-        for group in vertex.groups:
-            if group.group == from_index:
-                from_weight = group.weight
-                has_from = True
-            if group.group == to_index:
-                to_weight = group.weight
-                has_to = True
-
-        if not has_from:
-            continue
-
-        if mix_mode == 'SUB':
-            new_weight = max(0.0, to_weight - from_weight * mix_strength)
-        else:
-            new_weight = min(1.0, to_weight + from_weight * mix_strength)
-
-        if new_weight > 0.0:
-            updates.append((vertex.index, new_weight))
-        elif has_to:
-            removals.append(vertex.index)
-
-    for vertex_index, weight in updates:
-        to_group.add([vertex_index], weight, 'REPLACE')
-    if removals:
-        to_group.remove(removals)
-
-    if delete_old_vg:
-        mesh.vertex_groups.remove(from_group)
-    mesh.active_shape_key_index = 0  # This line fixes a visual bug in 2.80 which causes random weights to be stuck after being merged
 
 
-def rename_vertex_group_preserve_weights(mesh, old_name, new_name):
-    if not mesh or old_name == new_name:
-        return
-
-    old_group = mesh.vertex_groups.get(old_name)
-    if not old_group:
-        return
-
-    new_group = mesh.vertex_groups.get(new_name)
-    if not new_group:
-        old_group.name = new_name
-        return
-
-    if old_group.index == new_group.index:
-        return
-
-    for vertex in mesh.data.vertices:
-        try:
-            old_weight = old_group.weight(vertex.index)
-        except RuntimeError:
-            continue
-        try:
-            new_weight = new_group.weight(vertex.index)
-        except RuntimeError:
-            new_weight = 0.0
-        new_group.add([vertex.index], min(old_weight + new_weight, 1.0), 'REPLACE')
-
-    mesh.vertex_groups.remove(old_group)
 
 
-def sync_vertex_groups_for_renamed_bone(old_name, new_name, armature=None):
-    if not old_name or not new_name or old_name == new_name:
-        return
-
-    meshes = get_meshes_objects(armature_name=armature.name if armature else None, check=False)
-    for mesh in meshes:
-        rename_vertex_group_preserve_weights(mesh, old_name, new_name)
 
 
-def rename_bone_preserve_weights(bone, new_name, armature=None):
-    if not bone or not new_name:
-        return
 
-    old_name = bone.name
-    if old_name == new_name:
-        return
 
-    sync_vertex_groups_for_renamed_bone(old_name, new_name, armature=armature)
-    bone.name = new_name
-    if bone.name != new_name:
-        sync_vertex_groups_for_renamed_bone(new_name, bone.name, armature=armature)
 
 
 def get_user_preferences():
@@ -2357,207 +1811,34 @@ def ui_refresh():
             time.sleep(0.5)
 
 
-def fix_zero_length_bones(armature, x_cord, y_cord, z_cord):
-    pre_mode = armature.mode
-    set_active(armature)
-    switch('EDIT')
-
-    for bone in armature.data.edit_bones:
-        if round(bone.head[x_cord], 4) == round(bone.tail[x_cord], 4) \
-                and round(bone.head[y_cord], 4) == round(bone.tail[y_cord], 4) \
-                and round(bone.head[z_cord], 4) == round(bone.tail[z_cord], 4):
-            bone.tail[z_cord] += 0.1
-
-    switch(pre_mode)
 
 
-def fix_bone_orientations(armature, preserve_ik=True, preserve_fk=True, preserve_constraints=True):
-    # Connect all bones with their children if they have exactly one
-    protected_bone_names = get_ik_fk_control_bone_names(
-        armature,
-        preserve_ik=preserve_ik,
-        preserve_fk=preserve_fk,
-        preserve_constraints=preserve_constraints
-    )
-    for bone in armature.data.edit_bones:
-        if bone.name in protected_bone_names or is_ik_fk_control_bone_name(bone.name, preserve_ik, preserve_fk, preserve_fk):
-            continue
-        if any(child.name in protected_bone_names or is_ik_fk_control_bone_name(child.name, preserve_ik, preserve_fk, preserve_fk) for child in bone.children):
-            continue
-        if len(bone.children) == 1 and bone.name not in ['LeftEye', 'RightEye', 'Head', 'Hips']:
-            p1 = bone.head
-            p2 = bone.children[0].head
-            dist = ((p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2) ** (1/2)
-
-            # Only connect them if the other bone is a certain distance away, otherwise blender will delete them
-            if dist > 0.005:
-                bone.tail = bone.children[0].head
-                if bone.parent and len(bone.parent.children) == 1:  # if the bone's parent bone only has one child, connect the bones (Don't connect them all because that would mess up hand/finger bones)
-                    bone.use_connect = True
 
 
-def update_material_list(self=None, context=None):
-    try:
-        if hasattr(bpy.context.scene, 'smc_ob_data') and bpy.context.scene.smc_ob_data:
-            bpy.ops.smc.refresh_ob_data()
-    except AttributeError:
-        print('Material Combiner not found')
 
 
-def unify_materials():
-    textures = []  # TODO
-
-    for ob in get_objects():
-        if ob.type == "MESH":
-            for mat_slot in ob.material_slots:
-                if mat_slot.material:
-                    mat_slot.material.blend_method = 'HASHED'
-                    # mat_slot.material.blend_method = 'BLEND'  # Use this for transparent textures only
-                    print('MAT: ', mat_slot.material.name)
-                    if mat_slot.material.node_tree:
-                        nodes = mat_slot.material.node_tree.nodes
-                        image = None
-                        for node in nodes:
-                            # print(' ' + node.name + ', ' + node.type + ', ' + node.label)
-                            if node.type == 'TEX_IMAGE' and 'toon' not in node.name and 'sphere' not in node.name:
-                                image = node.image
-                                # textures.append(node.image.name)
-                            mat_slot.material.node_tree.nodes.remove(node)
-
-                        # Create Image node
-                        node_texture = nodes.new(type='ShaderNodeTexImage')
-                        node_texture.location = 0, 0
-                        node_texture.image = image
-                        node_texture.label = 'Cats Texture'
-
-                        # Create Principled BSDF node
-                        node_prinipled = nodes.new(type='ShaderNodeBsdfPrincipled')
-                        node_prinipled.location = 300, -220
-                        node_prinipled.label = 'Cats Emission'
-                        # Blender 4.0+: 'Specular' renamed to 'Specular IOR Level'
-                        spec_input = node_prinipled.inputs.get('Specular IOR Level') or node_prinipled.inputs.get('Specular')
-                        if spec_input:
-                            spec_input.default_value = 0
-                        node_prinipled.inputs['Roughness'].default_value = 0
-                        # Blender 4.0+: 'Sheen Tint' changed from float to color
-                        sheen_input = node_prinipled.inputs.get('Sheen Tint')
-                        if sheen_input is not None:
-                            try:
-                                sheen_input.default_value = 0.0
-                            except:
-                                sheen_input.default_value = [0.0, 0.0, 0.0, 1.0]
-                        # Blender 4.0+: 'Clearcoat Roughness' renamed to 'Coat Roughness'
-                        coat_rough_input = node_prinipled.inputs.get('Coat Roughness') or node_prinipled.inputs.get('Clearcoat Roughness')
-                        if coat_rough_input:
-                            coat_rough_input.default_value = 0
-                        node_prinipled.inputs['IOR'].default_value = 0
-
-                        # Create Transparency BSDF node
-                        node_transparent = nodes.new(type='ShaderNodeBsdfTransparent')
-                        node_transparent.location = 325, -100
-                        node_transparent.label = 'Cats Transparency'
-
-                        # Create Mix Shader node
-                        node_mix = nodes.new(type='ShaderNodeMixShader')
-                        node_mix.location = 600, 0
-                        node_mix.label = 'Cats Mix'
-
-                        # Create Output node
-                        node_output = nodes.new(type='ShaderNodeOutputMaterial')
-                        node_output.location = 800, 0
-                        node_output.label = 'Cats Output'
-
-                        # Create 2nd Output node
-                        node_output2 = nodes.new(type='ShaderNodeOutputMaterial')
-                        node_output2.location = 800, -200
-                        node_output2.label = 'Cats Export'
-
-                        # Link nodes together
-                        mat_slot.material.node_tree.links.new(node_texture.outputs['Color'], node_prinipled.inputs['Base Color'])
-                        mat_slot.material.node_tree.links.new(node_texture.outputs['Alpha'], node_mix.inputs['Fac'])
-
-                        mat_slot.material.node_tree.links.new(node_prinipled.outputs['BSDF'], node_mix.inputs[2])
-                        mat_slot.material.node_tree.links.new(node_transparent.outputs['BSDF'], node_mix.inputs[1])
-
-                        mat_slot.material.node_tree.links.new(node_mix.outputs['Shader'], node_output.inputs['Surface'])
-
-                        mat_slot.material.node_tree.links.new(node_prinipled.outputs['BSDF'], node_output2.inputs['Surface'])
-
-                    # break
-
-    print(textures, len(textures))
-    return {'FINISHED'}
 
 
-def add_principled_shader(mesh):
-    # This adds a principled shader and material output node in order for
-    # Unity to automatically detect exported materials
-    principled_shader_pos = (501, -500)
-    output_shader_pos = (801, -500)
-    principled_shader_label = 'Cats Export Shader'
-    output_shader_label = 'Cats Export'
-
-    for mat_slot in mesh.material_slots:
-        if mat_slot.material and mat_slot.material.node_tree:
-            nodes = mat_slot.material.node_tree.nodes
-            node_image = None
-            node_image_count = 0
-
-            # Check if the new nodes should be added and to which image node they should be attached to
-            for node in nodes:
-                # Cancel if the cats nodes are already found
-                if node.type == 'BSDF_PRINCIPLED' and node.label == principled_shader_label:
-                    node_image = None
-                    break
-                if node.type == 'OUTPUT_MATERIAL' and node.label == output_shader_label:
-                    node_image = None
-                    break
-
-                # Skip if this node is not an image node
-                if node.type != 'TEX_IMAGE':
-                    continue
-                node_image_count += 1
-
-                # If an mmd_texture is found, link it to the principled shader later
-                if node.name == 'mmd_base_tex' or node.label == 'MainTexture':
-                    node_image = node
-                    node_image_count = 0
-                    break
-
-                # This is an image node, so link it to the principled shader later
-                node_image = node
-
-            if not node_image or node_image_count > 1:
-                continue
-
-            # Create Principled BSDF node
-            node_prinipled = nodes.new(type='ShaderNodeBsdfPrincipled')
-            node_prinipled.label = 'Cats Export Shader'
-            node_prinipled.location = principled_shader_pos
-            node_prinipled.inputs['Specular IOR Level'].default_value = 0
-            node_prinipled.inputs['Roughness'].default_value = 0
-            node_prinipled.inputs['Sheen Tint'].default_value = [0.0, 0.0, 0.0, 1.0]
-            node_prinipled.inputs['Coat Roughness'].default_value = 0.0
-            node_prinipled.inputs['IOR'].default_value = 0
-
-            # Create Output node for correct image exports
-            node_output = nodes.new(type='ShaderNodeOutputMaterial')
-            node_output.label = 'Cats Export'
-            node_output.location = output_shader_pos
-
-            # Link nodes together
-            mat_slot.material.node_tree.links.new(node_image.outputs['Color'], node_prinipled.inputs['Base Color'])
-            mat_slot.material.node_tree.links.new(node_prinipled.outputs['BSDF'], node_output.inputs['Surface'])
 
 
-def remove_toon_shader(mesh):
-    for mat_slot in mesh.material_slots:
-        if mat_slot.material and mat_slot.material.node_tree:
-            nodes = mat_slot.material.node_tree.nodes
-            for node in nodes:
-                if node.name == 'mmd_toon_tex':
-                    print('Toon tex removed from material', mat_slot.material.name)
-                    nodes.remove(node)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
                     # if not node.image or not node.image.filepath:
                     #     print('Toon tex removed: Empty, from material', mat_slot.material.name)
                     #     nodes.remove(node)
@@ -2569,55 +1850,8 @@ def remove_toon_shader(mesh):
                     #     nodes.remove(node)
 
 
-def fix_mmd_shader(mesh):
-    for mat_slot in mesh.material_slots:
-        if mat_slot.material and mat_slot.material.node_tree:
-            nodes = mat_slot.material.node_tree.nodes
-            for node in nodes:
-                if node.name == 'mmd_shader':
-                    node.inputs['Reflect'].default_value = 1
 
 
-def fix_vrm_shader(mesh):
-    for mat_slot in mesh.material_slots:
-        if mat_slot.material and mat_slot.material.node_tree:
-            is_vrm_mat = False
-            nodes = mat_slot.material.node_tree.nodes
-            for node in nodes:
-                if hasattr(node, 'node_tree') and 'MToon_unversioned' in node.node_tree.name:
-                    node.location[0] = 200
-                    node.inputs['ReceiveShadow_Texture_alpha'].default_value = -10000
-                    node.inputs['ShadeTexture'].default_value = (1.0, 1.0, 1.0, 1.0)
-                    node.inputs['Emission_Texture'].default_value = (0.0, 0.0, 0.0, 0.0)
-                    node.inputs['SphereAddTexture'].default_value = (0.0, 0.0, 0.0, 0.0)
-
-                    # Support typo in old vrm importer
-                    node_input = node.inputs.get('NomalmapTexture')
-                    if not node_input:
-                        node_input = node.inputs.get('NormalmapTexture')
-                    node_input.default_value = (1.0, 1.0, 1.0, 1.0)
-
-                    is_vrm_mat = True
-                    break
-            if not is_vrm_mat:
-                continue
-
-            nodes_to_keep = ['DiffuseColor', 'MainTexture', 'Emission_Texture']
-            if 'HAIR' in mat_slot.material.name:
-                nodes_to_keep = ['DiffuseColor', 'MainTexture', 'Emission_Texture', 'SphereAddTexture']
-
-            for node in nodes:
-                # Delete all unneccessary nodes
-                if 'RGB' in node.name \
-                        or 'Value' in node.name \
-                        or 'Image Texture' in node.name \
-                        or 'UV Map' in node.name \
-                        or 'Mapping' in node.name:
-                    if node.label not in nodes_to_keep:
-                        for output in node.outputs:
-                            for link in output.links:
-                                mat_slot.material.node_tree.links.remove(link)
-                        continue
 
                 # if hasattr(node, 'node_tree') and 'matcap_vector' in node.node_tree.name:
                 #     for output in node.outputs:
@@ -2626,54 +1860,14 @@ def fix_vrm_shader(mesh):
                 #     continue
 
 
-def fix_twist_bones(mesh, bones_to_delete):
-    # This will fix MMD twist bones
-
-    for bone_type in ['Hand', 'Arm']:
-        for suffix in ['L', 'R']:
-            prefix = 'Left' if suffix == 'L' else 'Right'
-            bone_parent_name = prefix + ' ' + ('elbow' if bone_type == 'Hand' else 'arm')
-
-            vg_twist = mesh.vertex_groups.get(bone_type + 'Twist_' + suffix)
-            vg_parent = mesh.vertex_groups.get(bone_parent_name)
-
-            if not vg_twist:
-                print('1. no ' + bone_type + 'Twist_' + suffix)
-                continue
-            if not vg_parent:
-                print('2. no ' + bone_parent_name)
-                vg_parent = mesh.vertex_groups.new(name=bone_parent_name)
-
-            vg_twist1 = mesh.vertex_groups.get(bone_type + 'Twist1_' + suffix)
-            vg_twist2 = mesh.vertex_groups.get(bone_type + 'Twist2_' + suffix)
-            vg_twist3 = mesh.vertex_groups.get(bone_type + 'Twist3_' + suffix)
-
-            mix_weights(mesh, vg_twist.name, vg_parent.name, mix_strength=0.2, delete_old_vg=False)
-            mix_weights(mesh, vg_twist.name, vg_twist.name, mix_strength=0.2, mix_mode='SUB', delete_old_vg=False)
-
-            if vg_twist1:
-                bones_to_delete.append(vg_twist1.name)
-                mix_weights(mesh, vg_twist1.name, vg_twist.name, mix_strength=0.25, delete_old_vg=False)
-                mix_weights(mesh, vg_twist1.name, vg_parent.name, mix_strength=0.75)
-
-            if vg_twist2:
-                bones_to_delete.append(vg_twist2.name)
-                mix_weights(mesh, vg_twist2.name, vg_twist.name, mix_strength=0.5, delete_old_vg=False)
-                mix_weights(mesh, vg_twist2.name, vg_parent.name, mix_strength=0.5)
-
-            if vg_twist3:
-                bones_to_delete.append(vg_twist3.name)
-                mix_weights(mesh, vg_twist3.name, vg_twist.name, mix_strength=0.75, delete_old_vg=False)
-                mix_weights(mesh, vg_twist3.name, vg_parent.name, mix_strength=0.25)
 
 
-def fix_twist_bone_names(armature):
-    # This will fix MMD twist bone names after the vertex groups have been fixed
-    for bone_type in ['Hand', 'Arm']:
-        for suffix in ['L', 'R']:
-            bone_twist = armature.data.edit_bones.get(bone_type + 'Twist_' + suffix)
-            if bone_twist:
-                rename_bone_preserve_weights(bone_twist, 'z' + bone_twist.name, armature=armature)
+
+
+
+
+
+
 
 
 def toggle_mmd_tabs_update(self, context):
@@ -2851,4 +2045,18 @@ def html_to_text(html):
 
 # === THIS CODE COULD BE USEFUL ===
 
+# Domain modules are loaded after the legacy common surface is defined. Existing
+# callers keep importing tools.common while new code can import a focused module.
+from . import common_images as _common_images
+from . import common_naming as _common_naming
+from . import common_bones as _common_bones
+from . import common_weights as _common_weights
+from . import common_materials as _common_materials
 
+_COMMON_DOMAIN_MODULES = (_common_images, _common_naming, _common_bones, _common_weights, _common_materials,)
+for _domain_module in _COMMON_DOMAIN_MODULES:
+    for _domain_name in _domain_module.__all__:
+        globals()[_domain_name] = getattr(_domain_module, _domain_name)
+for _domain_module in _COMMON_DOMAIN_MODULES:
+    _domain_module._wire_common(globals())
+del _domain_module, _domain_name

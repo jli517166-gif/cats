@@ -1,4 +1,4 @@
-﻿# MIT License
+# MIT License
 
 # Copyright (c) 2017 GiveMeAllYourCats
 
@@ -28,9 +28,8 @@ import bpy
 import json
 import copy
 import pathlib
-import collections
-from datetime import datetime, timezone
 from collections import OrderedDict
+from tempfile import NamedTemporaryFile
 
 from .. import globs
 from ..tools.register import register_wrap
@@ -61,30 +60,36 @@ lock_settings = False
 
 
 def save_settings():
-    # print('SAVING SETTINGS')
-    global settings_data
+    """Publish a complete settings file so another Blender process cannot read a partial JSON document."""
+    target = pathlib.Path(settings_file)
+    temporary = None
     try:
-        with open(settings_file, 'w', encoding='utf8') as file:
+        with NamedTemporaryFile(mode='w', encoding='utf8', prefix='.cats-settings-',
+                                suffix='.tmp', dir=target.parent, delete=False) as file:
+            temporary = pathlib.Path(file.name)
             json.dump(settings_data, file, indent=4, ensure_ascii=False)
-    except Exception as e:
-        print('ERROR SAVING SETTINGS:', e)
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def reset_settings(full_reset=False):
-    global settings_data, settings_data_unchanged
+    """Apply an explicit reset as one change so callbacks cannot persist half a reset."""
+    global settings_data, lock_settings
     if full_reset:
-        settings_data = copy.deepcopy(settings_default)
+        settings_data = {setting: value[0] for setting, value in settings_default.items()}
     else:
         settings_data = copy.deepcopy(settings_data_unchanged)
 
-    for setting in settings_default.keys():
-        setattr(bpy.context.scene, setting, settings_data.get(setting))
-    
+    previous_lock = lock_settings
+    lock_settings = True
     try:
-        with open(settings_file, 'w', encoding='utf8') as file:
-            json.dump(settings_data, file, indent=4, ensure_ascii=False)
-    except Exception as e:
-        print('ERROR RESETTING SETTINGS:', e)
+        for setting in settings_default:
+            setattr(bpy.context.scene, setting, settings_data[setting])
+    finally:
+        lock_settings = previous_lock
+    save_settings()
 
 
 @register_wrap
@@ -137,44 +142,25 @@ class DebugTranslations(bpy.types.Operator):
 
 
 def load_settings():
-    # print('READING SETTINGS FILE')
+    """Read preferences at registration, when the Blender context may not yet have a scene."""
     global settings_data, settings_data_unchanged
 
-    # Load settings file and reset it if errors are found
     try:
         with open(settings_file, encoding="utf8") as file:
-            settings_data = json.load(file, object_pairs_hook=collections.OrderedDict)
-            # print('SETTINGS LOADED!')
+            loaded = json.load(file)
     except FileNotFoundError:
-        print("SETTINGS FILE NOT FOUND!")
-        reset_settings(full_reset=True)
-        return
-    except json.decoder.JSONDecodeError:
-        print("ERROR FOUND IN SETTINGS FILE")
-        reset_settings(full_reset=True)
-        return
-
-    if not settings_data:
-        print("NO DATA IN SETTINGS FILE")
-        reset_settings(full_reset=True)
-        return
-
-    to_reset_settings = []
-
-    # Check for missing entries, reset if necessary
-    for setting, value in settings_default.items():
-        settings_data[setting] = value[0]
-
-    for setting in to_reset_settings:
-            if setting in settings_default.keys():
-                settings_data[setting] = settings_default[setting][0]
-            else:
-                settings_data[setting] = None
-
-    save_settings()
-
+        print('CATS settings file missing; using defaults.')
+        loaded = {}
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        print(f'CATS settings unreadable; using defaults ({error}).')
+        loaded = {}
+    if not isinstance(loaded, dict):
+        print('CATS settings are not a JSON object; using defaults.')
+        loaded = {}
+    settings_data = {setting: (loaded[setting] if type(loaded.get(setting)) is type(default) else default)
+                     for setting, (default, _) in settings_default.items()}
     settings_data_unchanged = copy.deepcopy(settings_data)
-    print('SETTINGS RESET')
+    print(f'CATS loaded {len(settings_data)} setting(s).')
 
 
 def start_apply_settings_timer():

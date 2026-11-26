@@ -4,6 +4,18 @@ import bpy
 
 matmul = (lambda a, b: a*b) if bpy.app.version < (2, 80, 0) else (lambda a, b: a.__matmul__(b))
 
+## Blender 2.80+ stores bone selection on the pose bone, older versions on the bone itself
+def get_bone_select(pose_bone):
+    if hasattr(pose_bone, 'select'):
+        return bool(pose_bone.select)
+    return bool(pose_bone.bone.select)
+
+def set_bone_select(pose_bone, value):
+    if hasattr(pose_bone, 'select'):
+        pose_bone.select = bool(value)
+    else:
+        pose_bone.bone.select = bool(value)
+
 class __EditMode:
     def __init__(self, obj):
         if not isinstance(obj, bpy.types.Object):
@@ -412,7 +424,13 @@ else:
 
         def select_object(self, obj):
             obj.hide = obj.hide_select = False
-            obj.select = True
+            # An object that is not linked into the active view layer cannot be selected.
+            # Blender raises a RuntimeError for it; that must not abort the whole operation
+            # (CATS walks object hierarchies that can contain such objects).
+            try:
+                obj.select = True
+            except RuntimeError:
+                pass
 
         def link_object(self, obj):
             self.__collection.objects.link(obj)
@@ -423,7 +441,10 @@ else:
 
         @active_object.setter
         def active_object(self, obj):
-            self.__view_layer.objects.active = obj
+            try:
+                self.__view_layer.objects.active = obj
+            except RuntimeError:
+                pass
 
         @property
         def id_scene(self):

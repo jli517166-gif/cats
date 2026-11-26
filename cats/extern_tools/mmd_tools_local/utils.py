@@ -50,13 +50,25 @@ def selectSingleBone(context, armature, bone_name, reset_pose=False):
         for p_bone in armature.pose.bones:
             p_bone.matrix_basis.identity()
     armature_bones = armature.data.bones
-    for i in armature_bones:
-        i.select = (i.name == bone_name)
-        i.select_head = i.select_tail = i.select
-        if i.select:
-            armature_bones.active = i
-            i.hide = False
-            #armature.data.layers[list(i.layers).index(True)] = True
+    if bpy.app.version >= (2, 80, 0):
+        # Blender 2.80+ moved bone selection onto the pose bone and dropped
+        # Bone.select_head / Bone.select_tail outside of edit mode
+        for i in armature.pose.bones:
+            i.select = (i.name == bone_name)
+            if i.select:
+                armature_bones.active = i.bone
+                try:
+                    i.bone.hide = False
+                except Exception:
+                    pass
+    else:
+        for i in armature_bones:
+            i.select = (i.name == bone_name)
+            i.select_head = i.select_tail = i.select
+            if i.select:
+                armature_bones.active = i
+                i.hide = False
+                #armature.data.layers[list(i.layers).index(True)] = True
 
 
 __CONVERT_NAME_TO_L_REGEXP = re.compile('^(.*)左(.*)$')

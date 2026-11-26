@@ -27,6 +27,7 @@
 import bpy
 
 from . import common as Common
+from . import compat as Compat
 from . import eyetracking as Eyetracking
 from .common import version_2_79_or_older
 from .register import register_wrap
@@ -93,21 +94,25 @@ def start_pose_mode(reset_pose=True):
             for shape_key in mesh.data.shape_keys.key_blocks:
                 shape_key.value = 0
 
-    for pb in armature.data.bones:
+    # Bone selection lives on PoseBone since Blender 2.80 (Bone.select was removed in 4.0)
+    for pb in armature.pose.bones:
         pb.select = True
 
     if reset_pose:
-        bpy.ops.pose.rot_clear()
-        bpy.ops.pose.scale_clear()
-        bpy.ops.pose.transforms_clear()
+        if bpy.ops.pose.rot_clear.poll():
+            bpy.ops.pose.rot_clear()
+        if bpy.ops.pose.scale_clear.poll():
+            bpy.ops.pose.scale_clear()
+        if bpy.ops.pose.transforms_clear.poll():
+            bpy.ops.pose.transforms_clear()
 
     bone = armature.data.bones.get(current)
     if bone is not None:
-        for pb in armature.data.bones:
+        for pb in armature.pose.bones:
             if bone.name != pb.name:
                 pb.select = False
     else:
-        for index, pb in enumerate(armature.data.bones):
+        for index, pb in enumerate(armature.pose.bones):
             if index != 0:
                 pb.select = False
 
@@ -161,19 +166,27 @@ def stop_pose_mode(reset_pose=True):
     armature = Common.get_armature()
     Common.set_active(armature)
 
-    # Make all objects visible
-    bpy.ops.object.hide_view_clear()
+    # Make all objects visible (hide_view_clear needs a 3D View context)
+    try:
+        if bpy.ops.object.hide_view_clear.poll():
+            bpy.ops.object.hide_view_clear()
+    except RuntimeError:
+        pass
 
-    for pb in armature.data.bones:
+    # Bone selection / hiding lives on PoseBone since Blender 2.80 (Bone.select was removed in 4.0)
+    for pb in armature.pose.bones:
         pb.hide = False
-        pb.select_set(True)
+        pb.select = True
 
     if reset_pose:
-        bpy.ops.pose.rot_clear()
-        bpy.ops.pose.scale_clear()
-        bpy.ops.pose.transforms_clear()
+        if bpy.ops.pose.rot_clear.poll():
+            bpy.ops.pose.rot_clear()
+        if bpy.ops.pose.scale_clear.poll():
+            bpy.ops.pose.scale_clear()
+        if bpy.ops.pose.transforms_clear.poll():
+            bpy.ops.pose.transforms_clear()
 
-    for pb in armature.data.bones:
+    for pb in armature.pose.bones:
         pb.select = False
 
     armature = Common.set_default_stage()
@@ -298,7 +311,7 @@ class PoseToRest(bpy.types.Operator):
             scale_y = bone.scale[1]
             scale_z = bone.scale[2]
 
-            if armature.data.bones.get(bone.name).use_inherit_scale:
+            if Common.bone_inherits_scale(armature.data.bones.get(bone.name)):
                 def check_parent(child, scale_x_tmp, scale_y_tmp, scale_z_tmp):
                     if child.parent:
                         parent = child.parent
@@ -306,7 +319,7 @@ class PoseToRest(bpy.types.Operator):
                         scale_y_tmp *= parent.scale[1]
                         scale_z_tmp *= parent.scale[2]
 
-                        if armature.data.bones.get(parent.name).use_inherit_scale:
+                        if Common.bone_inherits_scale(armature.data.bones.get(parent.name)):
                             scale_x_tmp, scale_y_tmp, scale_z_tmp = check_parent(parent, scale_x_tmp, scale_y_tmp,
                                                                                  scale_z_tmp)
 
@@ -1121,7 +1134,7 @@ class FixVRMShapesButton(bpy.types.Operator):
 
             mesh.shape_key_add(name='eyes_' + name[1:], from_mix=True)
             mesh.active_shape_key_index = len(mesh.data.shape_keys.key_blocks) - 1
-            bpy.ops.object.shape_key_move(type='TOP')
+            Compat.move_active_shape_key('TOP')
             bpy.ops.object.shape_key_clear()
 
         for name, shapekeys_merge in shapekeys_to_merge_mouth.items():
@@ -1134,7 +1147,7 @@ class FixVRMShapesButton(bpy.types.Operator):
 
             mesh.shape_key_add(name='mouth_' + name[1:], from_mix=True)
             mesh.active_shape_key_index = len(mesh.data.shape_keys.key_blocks) - 1
-            bpy.ops.object.shape_key_move(type='TOP')
+            Compat.move_active_shape_key('TOP')
             bpy.ops.object.shape_key_clear()
 
         # Remove all the used shapekeys
@@ -1381,6 +1394,8 @@ class DuplicateBonesButton(bpy.types.Operator):
         # Fix bone parenting
         for bone_name in duplicate_vertex_groups.values():
             bone = armature.data.edit_bones.get(bone_name)
+            if bone is None or bone.parent is None:
+                continue
             if bone.parent.name in duplicate_vertex_groups.keys():
                 bone.parent = armature.data.edit_bones.get(duplicate_vertex_groups[bone.parent.name])
 

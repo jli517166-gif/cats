@@ -64,6 +64,47 @@ __properties = {
         }
     }
 
+__armature_object_lookup = {}
+
+def __find_armature_object(armature):
+    # a Bone datablock has no back pointer to the Object that owns it, so look it up
+    if armature is None:
+        return None
+    try:
+        cached = __armature_object_lookup.get(armature.name)
+        if cached is not None:
+            obj = bpy.data.objects.get(cached)
+            if obj is not None and obj.type == 'ARMATURE' and obj.data is armature:
+                return obj
+        for obj in bpy.data.objects:
+            if obj.type == 'ARMATURE' and obj.data is armature:
+                __armature_object_lookup[armature.name] = obj.name
+                return obj
+    except Exception:
+        pass
+    return None
+
+def __bone_select_get(prop):
+    # Blender 5.x removed Bone.select, bone selection now lives on the pose bone
+    obj = __find_armature_object(getattr(prop, 'id_data', None))
+    pose_bone = obj.pose.bones.get(prop.name, None) if obj is not None else None
+    return bool(pose_bone.select) if pose_bone is not None else False
+
+def __bone_select_set(prop, value):
+    obj = __find_armature_object(getattr(prop, 'id_data', None))
+    if obj is None:
+        return
+    pose_bone = obj.pose.bones.get(prop.name, None)
+    if pose_bone is not None:
+        pose_bone.select = bool(value)
+        return
+    try: # fall back to the edit bone when there is no pose bone yet
+        edit_bone = obj.data.edit_bones.get(prop.name, None)
+        if edit_bone is not None:
+            edit_bone.select = edit_bone.select_head = edit_bone.select_tail = bool(value)
+    except Exception:
+        pass
+
 def __patch(properties): # temporary patching, should be removed in the future
     prop_obj = properties.setdefault(bpy.types.Object, {})
     prop_arm = properties.setdefault(bpy.types.Armature, {})
@@ -101,6 +142,13 @@ def __patch(properties): # temporary patching, should be removed in the future
         get=lambda prop: prop.display_size,
         set=lambda prop, value: setattr(prop, 'display_size', value),
         )
+
+    if not hasattr(bpy.types.Bone, 'select'):
+        prop_bone = properties.setdefault(bpy.types.Bone, {})
+        prop_bone['select'] = bpy.props.BoolProperty(
+            get=__bone_select_get,
+            set=__bone_select_set,
+            )
 
 if bpy.app.version >= (2, 80, 0):
     __patch(__properties)

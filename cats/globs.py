@@ -1,4 +1,4 @@
-import bpy
+from .tools import compat as Compat
 
 # for bone root parenting
 root_bones = {}
@@ -29,7 +29,7 @@ ICON_SHADING_TEXTURE = 'SHADING_TEXTURE'
 ICON_PROTECT = 'LOCKED'
 ICON_UNPROTECT = 'UNLOCKED'
 ICON_EXPORT = 'EXPORT'
-if bpy.app.version < (2, 79, 9):
+if Compat.version_before((2, 79, 9)):
     ICON_ADD, ICON_REMOVE = 'ZOOMIN', 'ZOOMOUT'
     ICON_URL = 'LOAD_FACTORY'
     ICON_SETTINGS = 'SCRIPTPLUGINS'

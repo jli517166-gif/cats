@@ -339,6 +339,10 @@ bone_finger_list = [
 ################################
 bone_rename = OrderedDict()
 bone_rename['Hips'] = [
+    'HipMaster',
+    'Hip_Master',
+    'HipMasterD',
+    'Hip_Master_D',
     'LowerBody',
     'Lower_Body',
     'Mixamorig_Hips',
@@ -371,6 +375,10 @@ bone_rename['Hips'] = [
     'Root_X',
 ]
 bone_rename['Spine'] = [  # This is a list of all the spine and chest bones. They will be correctly fixed
+    'Torso',
+    'Torso2',
+    'Torso_Lower',
+    'Torso_Upper',
     'Spine',  # First entry!
 
     # MMD
@@ -649,6 +657,10 @@ bone_rename['\\Left shoulder'] = [
     'Bip_\\L_Arm',
 ]
 bone_rename['\\Left arm'] = [
+    '\\LeftUpperArm',
+    '\\Left_UpperArm',
+    'UpperArm_\\Left',
+    '\\LeftUpArm_B',
     '\\Left_Arm',
     '\\LeftArm',
     'Arm_\\L',
@@ -702,6 +714,11 @@ bone_rename['Left arm'] = [
     '+_Leisure_Elder_Supplement',
 ]
 bone_rename['\\Left elbow'] = [
+    '\\LeftLowerArm',
+    '\\LLowerArm',
+    '\\Left_LowerArm',
+    'LowerArm_\\Left',
+    '\\LeftLowArm_B',
     '\\Left_Elbow',
     '\\LeftElbow',
     'Elbow_\\L',
@@ -791,6 +808,13 @@ bone_rename['Right wrist'] = [
     'Right_Hand_002',
 ]
 bone_rename['\\Left leg'] = [
+    '\\LeftHipD',
+    '\\Left_Hip',
+    'Hip_\\Left',
+    '\\LeftUpperLeg',
+    '\\LUpperLeg',
+    '\\Left_UpperLeg',
+    'UpperLeg_\\Left',
     '\\Left_Leg',
     '\\Left_Foot',
     '\\LeftLeg',
@@ -849,6 +873,12 @@ bone_rename['\\Left leg'] = [
     'Bip_\\L_Leg',
 ]
 bone_rename['\\Left knee'] = [
+    '\\LeftKneeD',
+    'Knee_\\Left',
+    '\\LeftLowerLeg',
+    '\\LLowerLeg',
+    '\\Left_LowerLeg',
+    'LowerLeg_\\Left',
     '\\Left_Knee',
     '\\LeftKnee',
     'Knee_\\L_001',
@@ -899,6 +929,9 @@ bone_rename['\\Left knee'] = [
     'Bip_\\L_Leg1',
 ]
 bone_rename['\\Left ankle'] = [
+    '\\LeftFootD',
+    '\\Left_Foot_D',
+    'Foot_\\Left_D',
     '\\Left_Ankle',
     '\\Left_Ankle_001',
     '\\LeftAnkle',
@@ -935,6 +968,11 @@ bone_rename['\\Left ankle'] = [
     '\\LFoot',
 ]
 bone_rename['\\Left toe'] = [
+    '\\LeftToeD',
+    'Toe_\\Left',
+    '\\LeftToes',
+    '\\LToes',
+    'Toes_\\Left',
     '\\Left_Toe',
     '\\Left_Toes',
     '\\LeftToe',

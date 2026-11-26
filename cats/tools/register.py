@@ -25,10 +25,11 @@
 
 import bpy
 import typing
+from . import compat as Compat
 
 __bl_classes = []
 __bl_ordered_classes = []
-__make_annotations = (not bpy.app.version < (2, 79, 9))
+__make_annotations = not Compat.version_before((2, 79, 9))
 
 
 def register_wrap(cls):

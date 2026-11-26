@@ -1,6 +1,6 @@
-﻿# MIT License
+# MIT License
 
-# Copyright (c) 2026 Codex
+# Copyright (c) 2017 GiveMeAllYourCats and CATS contributors
 
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the 'Software'), to deal
@@ -20,22 +20,28 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-# Code author: Codex (forked from GiveMeAllYourCats' Cats Blender Plugin)
+# Original project: GiveMeAllYourCats' CATS Blender Plugin
+# Blender 5.2 fork maintained by the Blender 5.2 branch contributors.
 
 bl_info = {
-    'name': 'Cats Blender Plugin',
+    'name': 'Fork of CATS for Blender 5.2 LTS',
     'category': '3D View',
-    'author': 'Codex',
+    'author': 'GiveMeAllYourCats, CATS contributors, Blender 5.2 fork contributors',
     'location': 'View 3D > Tool Shelf > CATS',
-    'description': 'Forked from Cats Blender Plugin - Tool for importing and optimizing VRChat models',
-    'version': (4, 0, 0),  # Has to be (x, x, x) not [x, x, x]!! Only change this version and the dev branch var right before publishing the new update!
-    'blender': (4, 1, 0),
+    'description': 'Fork of CATS for Blender 5.2 LTS - import and optimize VRChat models',
+    'version': (5, 0, 11),
+    'blender': (5, 2, 0),
     'wiki_url': '',
     'tracker_url': '',
     'warning': '',
 }
 dev_branch = False
 _mmd_tools_system = False
+
+# Blender >= 4.2 removes `bl_info` from extension add-ons before calling register(),
+# so keep an independent copy of the version for internal use.
+_cats_version = (5, 0, 0)
+
 import os
 import sys
 
@@ -72,6 +78,7 @@ else:
     importlib.reload(extentions)
 
 from .tools import translations
+from .tools import compat as Compat
 from .tools.translations import t
 
 
@@ -138,6 +145,13 @@ def remove_corrupted_files():
     files = [f for f in os.listdir(main_dir) if os.path.isfile(os.path.join(main_dir, f))]
     folders = [f for f in os.listdir(main_dir) if os.path.isdir(os.path.join(main_dir, f))]
 
+    # Only treat this as a broken extraction when the addon directory really contains a
+    # CATS source tree. Otherwise a perfectly valid install would delete unrelated
+    # add-ons that happen to be called "tools", "ui", "resources" or "tests".
+    looks_like_cats_tree = {'tools', 'ui', 'globs.py'}.issubset(set(files) | set(folders))
+    if not looks_like_cats_tree:
+        return
+
     for file in files:
         if file in to_remove:
             file_path = os.path.join(main_dir, file)
@@ -199,7 +213,7 @@ def remove_corrupted_files():
 
 def check_unsupported_blender_versions():
     # Don't allow Blender versions older than 2.79
-    if bpy.app.version < (2, 79):
+    if Compat.version_before((2, 79)):
         unregister()
         sys.tracebacklimit = 0
         raise ImportError(t('Main.error.unsupportedVersion'))
@@ -207,7 +221,9 @@ def check_unsupported_blender_versions():
 
 
 def set_cats_version_string():
-    version = bl_info.get('version')
+    # Blender strips `bl_info` from add-ons that are loaded as extensions, so read the
+    # version from a private copy that always survives.
+    version = _cats_version
     version_temp = []
     version_str = ''
 
@@ -367,6 +383,4 @@ def unregister():
 
 if __name__ == '__main__':
     register()
-
-
 

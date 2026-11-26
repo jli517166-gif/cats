@@ -1,8 +1,9 @@
-﻿import bpy
+import bpy
 
 from .. import globs
 from .main import ToolPanel
 from ..tools import common as Common
+from ..tools import compat as Compat
 from ..tools import armature as Armature
 from ..tools import importer as Importer
 # REMOVED: # REMOVED: from ..tools import supporter as Supporter
@@ -24,7 +25,7 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         
         col = box.column(align=True)
 
-        if bpy.app.version < (2, 79, 0):
+        if Compat.version_before((2, 79, 0)):
             col.separator()
             row = col.row(align=True)
             row.scale_y = 0.75
@@ -120,6 +121,7 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         col.separator()
         col.separator()
 
+        col.prop(context.scene, 'repair_model_scope')
         split = col.row(align=True)
         row = split.row(align=True)
         row.scale_y = 1.5
@@ -181,24 +183,44 @@ class ModelSettings(bpy.types.Operator):
     def draw(self, context):
         layout = self.layout
         col = layout.column(align=True)
+        scope = context.scene.repair_model_scope
 
         row = col.row(align=True)
         row.prop(context.scene, 'repair_model_scope')
+        if scope == 'AXES':
+            col.label(text=t('Scene.repair_model_scope.axes.desc'), icon='INFO')
+            return
         row = col.row(align=True)
         row.prop(context.scene, 'repair_model_type')
 
         col.separator()
         row = col.row(align=True)
         row.label(text=t('ModelSettings.section.protection'), icon='LOCKED')
+        preserve_controls = scope != 'SIMPLE'
         row = col.row(align=True)
+        row.enabled = preserve_controls
         row.prop(context.scene, 'repair_preserve_ik')
         row = col.row(align=True)
+        row.enabled = preserve_controls
         row.prop(context.scene, 'repair_preserve_fk')
         row = col.row(align=True)
+        row.enabled = preserve_controls
         row.prop(context.scene, 'repair_preserve_constraints')
+        if not preserve_controls:
+            col.label(text=t('Scene.repair_model_scope.simple.no_controls'), icon='INFO')
 
         col.separator()
-        custom_options = context.scene.repair_model_scope == 'CUSTOM'
+        col.label(text=t('ModelSettings.section.geometry'), icon='MODIFIER')
+        geometry = col.column(align=True)
+        geometry.enabled = scope != 'SIMPLE'
+        geometry.prop(context.scene, 'repair_separate_mmd_overlays')
+        geometry.prop(context.scene, 'repair_remove_duplicate_shadows')
+        geometry.prop(context.scene, 'repair_apply_geometry_modifiers')
+        if scope == 'SIMPLE':
+            col.prop(context.scene, 'repair_simple_join_meshes')
+
+        col.separator()
+        custom_options = scope == 'CUSTOM'
         row = col.row(align=True)
         row.label(text=t('ModelSettings.section.custom'), icon='PREFERENCES')
         row = col.row(align=True)
@@ -271,5 +293,3 @@ class ModelSettings(bpy.types.Operator):
         row.scale_y = 0.7
         row.label(text=t('ModelSettings.warn.fbtFix3'), icon='BLANK1')
         col.separator()
-
-

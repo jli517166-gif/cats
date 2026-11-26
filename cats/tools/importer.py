@@ -35,8 +35,12 @@ import bpy_extras.io_utils
 from .. import globs
 from . import armature_manual
 from . import common as Common
+from . import model_profile
 from . import settings as Settings
 from . import fbx_patch as Fbx_patch
+from .fbx_materials import fbx_materials
+from . import humanoid_export
+from .fbx_humanoid_order import prioritize_limb_children
 from .common import version_2_79_or_older
 from .register import register_wrap
 from .translations import t
@@ -102,8 +106,13 @@ class ImportAnyModel(bpy.types.Operator, bpy_extras.io_utils.ImportHelper):
                     has_zip_file = True
         # If this operator is called with no directory but a filepath argument, import that
         elif self.filepath:
+            file_name = os.path.basename(self.filepath)
             print(self.filepath)
-            self.import_file(os.path.dirname(self.filepath), os.path.basename(self.filepath))
+            self.import_file(os.path.dirname(self.filepath), file_name)
+            # a zip passed through filepath has to start the extraction step as well,
+            # otherwise nothing at all is imported
+            if file_name.lower().endswith('.zip'):
+                has_zip_file = True
 
         if has_zip_file:
             if not zip_files:
@@ -132,6 +141,19 @@ class ImportAnyModel(bpy.types.Operator, bpy_extras.io_utils.ImportHelper):
 
     @staticmethod
     def import_file(directory, file_name):
+        """Remember the real format on each newly imported rig, including archive members."""
+        profile = model_profile.imported_profile(file_name)
+        existing = {obj for obj in bpy.data.objects if obj.type == 'ARMATURE'} if profile else set()
+        ImportAnyModel._import_file(directory, file_name)
+        if profile:
+            imported = [obj for obj in bpy.data.objects if obj.type == 'ARMATURE' and obj not in existing]
+            for armature in imported:
+                armature[model_profile.IMPORT_PROFILE] = profile
+            print('Recorded %s import profile for %d rig(s).' % (profile, len(imported)))
+
+    @staticmethod
+    def _import_file(directory, file_name):
+        """Dispatch using the file suffix before associating the resulting armature with it."""
         file_path = os.path.join(directory, file_name)
         file_ending = file_name.split('.')[-1].lower()
 
@@ -198,8 +220,8 @@ class ImportAnyModel(bpy.types.Operator, bpy_extras.io_utils.ImportHelper):
             pre_import_meshes = [obj for obj in bpy.data.objects if obj.type == 'MESH']
 
             try:
-                bpy.ops.import_scene.vrm('EXEC_DEFAULT',
-                                         filepath=file_path)
+                import_result = bpy.ops.import_scene.vrm('EXEC_DEFAULT',
+                                                         filepath=file_path)
             except (TypeError, ValueError):
                 bpy.ops.import_scene.vrm('INVOKE_DEFAULT')
                 return
@@ -209,6 +231,16 @@ class ImportAnyModel(bpy.types.Operator, bpy_extras.io_utils.ImportHelper):
 
             post_import_armatures = [obj for obj in bpy.data.objects if obj.type == 'ARMATURE' and obj not in pre_import_armatures]
             post_import_meshes = [obj for obj in bpy.data.objects if obj.type == 'MESH' and obj not in pre_import_meshes]
+
+            if len(post_import_armatures) == 0 and len(post_import_meshes) == 0:
+                # The VRM add-on cancels (instead of raising) when a file forbids editing because
+                # of its licence or uses an unsupported VRM version. Without this message the
+                # import just looked like nothing happened at all.
+                print('VRM import of %s returned %s and imported nothing.' % (file_name, import_result))
+                try:
+                    Common.show_error(6.2, [t('ImportAnyModel.error.vrmFailed'), file_name])
+                except Exception as e:
+                    print('Could not show the VRM import error: ' + str(e))
 
             if len(post_import_armatures) != 1:
                 return
@@ -295,10 +327,12 @@ def fix_armatures_post_import(pre_import_objects):
         fix_bone_orientations(armature)
 
         # Set better bone view
-        if hasattr(armature, 'draw_type'):
+        # NOTE: mmd_tools aliases Object.draw_type to Object.display_type, so the legacy
+        # 'WIRE' value would hide every bone in the 3D view on Blender 2.80+.
+        if version_2_79_or_older() and hasattr(armature, 'draw_type'):
             armature.draw_type = 'WIRE'
-        elif hasattr(armature, 'display_type'):
-            armature.display_type = 'WIRE'
+        elif getattr(armature, 'display_type', None) == 'WIRE':
+            armature.display_type = 'SOLID'
         if version_2_79_or_older():
             armature.show_x_ray = True
         else:
@@ -790,7 +824,7 @@ max_meshes_hard = 8
 
 
 @register_wrap
-class ExportModel(bpy.types.Operator):
+class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
     bl_idname = 'cats_importer.export_model'
     bl_label = t('ExportModel.label')
     bl_description = t('ExportModel.desc')
@@ -800,10 +834,33 @@ class ExportModel(bpy.types.Operator):
         items=(('CHECK', '', 'Please Ignore'),
                ('NO_CHECK', '', 'Please Ignore')))
 
-    filepath = bpy.props.StringProperty()
+    filename_ext = '.fbx'
+    filter_glob = bpy.props.StringProperty(default='*.fbx', options={'HIDDEN'})
+    use_selection = bpy.props.BoolProperty(name='Selected Objects', default=False)
+    use_visible = bpy.props.BoolProperty(name='Visible Objects', default=False)
+    bake_anim = bpy.props.BoolProperty(name='Bake Animation', default=False)
+    embed_textures = bpy.props.BoolProperty(name='Embed Textures', default=False)
+    unity_humanoid = bpy.props.BoolProperty(
+        name=t('ExportModel.unity_humanoid.label'), description=t('ExportModel.unity_humanoid.desc'), default=False)
+
+    def draw(self, context):
+        """Expose common export choices without requiring a second FBX file dialog."""
+        for name in ('use_selection', 'use_visible', 'bake_anim', 'embed_textures'):
+            self.layout.prop(self, name)
+        row = self.layout.row()
+        row.enabled = not self.bake_anim
+        row.prop(self, 'unity_humanoid')
+
+    def invoke(self, context, event):
+        """Run preflight before the file dialog so warnings still precede export."""
+        return self._run_export(context, choose_path=True)
 
     def execute(self, context):
-        meshes = Common.get_meshes_objects()
+        return self._run_export(context, choose_path=not self.filepath)
+
+    def _run_export(self, context, *, choose_path):
+        """Keep file selection separate from export even when Blender remembers a path."""
+        meshes = Common.get_meshes_objects(check=False)
 
         # Check for warnings
         if not self.action == 'NO_CHECK':
@@ -901,40 +958,40 @@ class ExportModel(bpy.types.Operator):
         if protected_export:
             mesh_smooth_type = 'FACE'
 
-        # Check if textures are found and if they should be embedded
-        path_mode = 'AUTO'
-        if _textures_found and Settings.get_embed_textures():
-            path_mode = 'COPY'
+        embed_textures = (
+            self.embed_textures if self.properties.is_property_set('embed_textures') else Settings.get_embed_textures()
+        )
+        if choose_path:
+            if bpy.app.background:
+                self.report({'ERROR'}, 'FBX export requires a file path in background mode.')
+                return {'CANCELLED'}
+            self.action = 'NO_CHECK'  # The file-browser callback should perform only the actual export.
+            self.embed_textures = embed_textures
+            return bpy_extras.io_utils.ExportHelper.invoke(self, context, None)
 
-        # Open export window
+        objects = context.selected_objects if self.use_selection else context.view_layer.objects
+        if self.use_visible:
+            objects = [obj for obj in objects if obj.visible_get()]
+        # Native export must finish before the temporary material graph is removed.
         try:
-            if self.filepath:
-                bpy.ops.export_scene.fbx('EXEC_DEFAULT',
-                                         filepath=self.filepath,
-                                         object_types={'EMPTY', 'ARMATURE', 'MESH', 'OTHER'},
-                                         use_mesh_modifiers=False,
-                                         add_leaf_bones=False,
-                                         bake_anim=False,
-                                         apply_scale_options='FBX_SCALE_ALL',
-                                         path_mode=path_mode,
-                                         embed_textures=True,
-                                         mesh_smooth_type=mesh_smooth_type)
-            else:
-                bpy.ops.export_scene.fbx('INVOKE_DEFAULT',
-                                         object_types={'EMPTY', 'ARMATURE', 'MESH', 'OTHER'},
-                                         use_mesh_modifiers=False,
-                                         add_leaf_bones=False,
-                                         bake_anim=False,
-                                         apply_scale_options='FBX_SCALE_ALL',
-                                         path_mode=path_mode,
-                                         embed_textures=True,
-                                         mesh_smooth_type=mesh_smooth_type)
-        except (TypeError, ValueError):
-            bpy.ops.export_scene.fbx('INVOKE_DEFAULT')
-        except AttributeError:
-            self.report({'ERROR'}, t('ExportModel.error.notEnabled'))
-
-        return {'FINISHED'}
+            unity_rest_export = self.unity_humanoid and not self.bake_anim
+            with humanoid_export.export_scene(context, objects, unity_rest_export) as (
+                    export_objects, copied), fbx_materials(export_objects), prioritize_limb_children(unity_rest_export):
+                filepath = bpy.path.ensure_ext(self.filepath, self.filename_ext)
+                result = bpy.ops.export_scene.fbx(
+                    'EXEC_DEFAULT', filepath=filepath,
+                    object_types={'EMPTY', 'ARMATURE', 'MESH', 'OTHER'},
+                    use_selection=self.use_selection and not copied, use_visible=self.use_visible and not copied,
+                    use_mesh_modifiers=False, add_leaf_bones=False, bake_anim=self.bake_anim,
+                    apply_scale_options='FBX_SCALE_ALL',
+                    path_mode='COPY' if embed_textures else 'AUTO', embed_textures=embed_textures,
+                    mesh_smooth_type=mesh_smooth_type)
+                if unity_rest_export and result == {'FINISHED'}:
+                    humanoid_export.write_chest_mapping(filepath, export_objects)
+                return result
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as error:
+            self.report({'ERROR'}, 'FBX export failed: %s' % error)
+            return {'CANCELLED'}
 
 
 @register_wrap

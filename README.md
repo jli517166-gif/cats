@@ -1,22 +1,8 @@
-# Cats Blender Plugin - Codex 4.0
+# CATS Blender 插件 · ChatGPT 维护版
 
-This repository contains the Codex-maintained Cats Blender Plugin fork prepared for Blender 4.1+.
+这个分支维护 Blender 5.2 的兼容版本和 Blender 5.3 的传统插件安装。
 
-## Package
-
-- Final installable package: `cats_062.zip`
-- Plugin version: `4.0.0`
-- Maintainer: `Codex`
-
-## Main changes
-
-- Removed sponsor, credits, and update panels.
-- Added selectable Fix Model repair profiles.
-- Added model type selection for MMD, VRM, Source, FBX/XPS, and generic models.
-- Added IK, FK, and constraint preservation controls.
-- Improved armature hierarchy, vertex group, weight, material, UV, and texture repair safety.
-- Kept the maintained Chinese localization.
-
-## Validation
-
-The final package was tested in Blender with registration checks, zip install checks, UI localization checks, selectable repair preset checks, and full model repair regression tests.
+- Blender 源码在 `cats/`。
+- Unity 静态 Humanoid 导出的导入脚本在 `unity/Editor/`。复制到 Unity 工程的 `Assets/Editor/` 后，将 FBX 和同名 `.cats-humanoid.json` 一起导入。
+- SAFE 保留原控制器。SIMPLE 精简辅助骨并融合对应权重。顶点和面数量变化类选项默认关闭。
+- VRM 依赖独立的 VRM 扩展。MMD 导入依赖 MMD Tools。

@@ -1,4 +1,37 @@
-# Cats Blender Plugin (0.19.0)
+# Fork of CATS for Blender 5.2 LTS — 5.0.0
+
+本仓库是 CATS Blender Plugin 的 Blender 5.2 LTS 专用分支。当前发布版只支持并只验证 **Blender 5.2 LTS**；不对 Blender 2.x、3.x、4.x 或其他 5.x 版本作兼容性承诺。
+
+原项目由 GiveMeAllYourCats 与 CATS 社区贡献者开发，本分支保留原作者署名与 MIT `LICENSE`。内置第三方组件的来源和许可见 `NOTICE`。
+
+## 安装
+
+### 传统 Add-on 安装
+
+1. 解压 `cats-blender-plugin-5.0-blender52.zip`。
+2. 将 ZIP 内的 `cats` 目录完整复制到：
+   `%APPDATA%\Blender Foundation\Blender\5.2\scripts\addons\cats`
+3. 启动 Blender 5.2 LTS，在“编辑 → 偏好设置 → 插件”中启用 **Fork of CATS for Blender 5.2 LTS**。
+
+也可以在 Blender 的插件安装界面直接选择传统 ZIP；不要改变 ZIP 内层的 `cats\` 目录结构。
+
+### 扩展安装
+
+1. 在 Blender 5.2 LTS 打开“编辑 → 偏好设置 → 获取扩展”。
+2. 从右上角菜单选择“从磁盘安装”，选择 `cats-blender-plugin-5.0-extension.zip`。
+3. 安装后确认扩展已启用，并在 3D 视图右侧 N 面板看到 **CATS** 标签页。
+
+## 快速上手
+
+标准流程：**导入 → 修复 → 减面 → 烘焙 → 导出**。
+
+1. **导入**：在 CATS 面板选择模型格式并导入。
+2. **修复**：选择目标骨架后执行“修复模型”。
+3. **减面**：按用途选择智能、安全、半量或全量减面，并检查形态键。
+4. **烘焙**：先保存 `.blend`，再选择桌面或 Quest 预设生成贴图。
+5. **导出**：导出 FBX 或 glTF，并在目标软件中复核贴图与透明度。
+
+## 上游项目说明
 
 A tool designed to shorten steps needed to import and optimize models into VRChat.
 Compatible models are: MMD, XNALara, Mixamo, Source Engine, Unreal Engine, DAZ/Poser, Blender Rigify, Sims 2, Motion Builder, 3DS Max and potentially more
@@ -33,25 +66,9 @@ Join our Discord to report errors, suggestions and make comments!
 
 **Discord: https://discord.gg/f8yZGnv**
 
-## Requirements
- - Blender **2.79** or **2.80** or above (run as administrator is recommended)
-   - mmd_tools is **not required**! Cats comes pre-installed with it!
- - If you have custom Python installed which Blender might use, you need to have Numpy installed
+## 历史资料
 
-## Installation
- - Download the plugin: **[Cats Blender Plugin](https://github.com/michaeldegroot/cats-blender-plugin/archive/master.zip)**
-   - **Important: Do NOT extract the downloaded zip! You will need the zip file during installation!**
- - Install the addon in blender like so:
-   - *This shows Blender 2.79. In Blender 2.80+ go to Edit > Preferences > Add-ons. Also you don't need to save the user settings there.*
-
-![](https://i.imgur.com/eZV1zrs.gif)
-
- - Check your 3d view and there should be a new menu item called **CATS** ....w00t
-   - Since Blender 2.80 the CATS tab is on the right in the menu that opens when pressing 'N'
-
-![](https://i.imgur.com/pJfVsho.png)
-
- - If you need help figuring out how to use the tool (very outdated):
+以下视频来自上游项目，界面可能已过时，仅供理解原始工作流：
 
 [![VRChat - Cat's Blender Plugin Overview](https://img.youtube.com/vi/0gu0kEj2xwA/0.jpg)](https://www.youtube.com/watch?v=0gu0kEj2xwA)
 

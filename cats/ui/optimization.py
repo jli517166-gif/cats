@@ -1,10 +1,11 @@
-﻿import bpy
+import bpy
 import addon_utils
 from importlib import import_module
 
 from .. import globs
 from .main import ToolPanel
 from ..tools import common as Common
+from ..tools import compat as Compat
 # REMOVED: # REMOVED: from ..tools import supporter as Supporter
 from ..tools import atlas as Atlas
 from ..tools import material as Material
@@ -28,18 +29,19 @@ def check_for_smc():
     found_very_old_smc = False
 
     for mod in addon_utils.modules():
-        if mod.bl_info['name'] == "Shotariya-don":
+        mod_info = getattr(mod, 'bl_info', None) or {}
+        if mod_info.get('name') == "Shotariya-don":
             if hasattr(bpy.context.scene, 'shotariya_tex_idx'):
                 found_very_old_smc = True
             continue
-        if mod.bl_info['name'] == "Shotariya's Material Combiner":
+        if mod_info.get('name') == "Shotariya's Material Combiner":
             # print(mod.__name__, mod.bl_info['version'])
             # print(addon_utils.check(mod.__name__))
-            if mod.bl_info['version'] < (2, 1, 1, 2):
+            if mod_info.get('version', (0, 0, 0)) < (2, 1, 1, 2):
                 old_smc_version = True
                 # print('TOO OLD!')
                 continue
-            if bpy.app.version >= (2, 93) and mod.bl_info['version'] < (2, 1, 1, 8):
+            if Compat.version_at_least((2, 93)) and mod_info.get('version', (0, 0, 0)) < (2, 1, 1, 8):
                 old_smc_version = True
                 # print('TOO OLD!')
                 continue
@@ -300,5 +302,4 @@ class OptimizePanel(ToolPanel, bpy.types.Panel):
             col.separator()
             row.operator(Rootbone.RefreshRootButton.bl_idname, icon='FILE_REFRESH')
             row.operator(Bonemerge.BoneMergeButton.bl_idname, icon='AUTOMERGE_ON')
-
 

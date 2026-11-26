@@ -29,6 +29,7 @@ import random
 import webbrowser
 
 from . import common as Common
+from . import compat as Compat
 from .register import register_wrap
 from .translations import t
 
@@ -109,7 +110,7 @@ class CopyProtectionEnable(bpy.types.Operator):
 
             # 4. Put newly created shapekey as new basis key
             mesh.active_shape_key_index = len(mesh.data.shape_keys.key_blocks) - 1
-            bpy.ops.object.shape_key_move(type='TOP')
+            Compat.move_active_shape_key('TOP')
 
             # Make all shape keys relative to the original basis
             for shapekey in mesh.data.shape_keys.key_blocks:

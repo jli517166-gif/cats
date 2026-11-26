@@ -91,13 +91,15 @@ def register():
         items=[
             ("FULL", t('Scene.repair_model_scope.full.label'), t('Scene.repair_model_scope.full.desc')),
             ("SAFE", t('Scene.repair_model_scope.safe.label'), t('Scene.repair_model_scope.safe.desc')),
+            ("SIMPLE", t('Scene.repair_model_scope.simple.label'), t('Scene.repair_model_scope.simple.desc')),
             ("ARMATURE", t('Scene.repair_model_scope.armature.label'), t('Scene.repair_model_scope.armature.desc')),
             ("WEIGHTS", t('Scene.repair_model_scope.weights.label'), t('Scene.repair_model_scope.weights.desc')),
             ("MATERIALS", t('Scene.repair_model_scope.materials.label'), t('Scene.repair_model_scope.materials.desc')),
             ("CLEANUP", t('Scene.repair_model_scope.cleanup.label'), t('Scene.repair_model_scope.cleanup.desc')),
             ("CUSTOM", t('Scene.repair_model_scope.custom.label'), t('Scene.repair_model_scope.custom.desc')),
+            ("AXES", t('Scene.repair_model_scope.axes.label'), t('Scene.repair_model_scope.axes.desc')),
         ],
-        default="FULL"
+        default="SAFE"
     )
 
     Scene.repair_model_type = EnumProperty(
@@ -114,23 +116,49 @@ def register():
         default="AUTO"
     )
 
+    # Off by default: a VRChat model must not carry constraints, and a kept MMD IK chain pulls
+    # the legs/arms away from the rest pose (279 bones on a real MMD model - the model then
+    # looks like the legs are glued together). Turn these on when the rig has to stay
+    # animatable inside Blender.
     Scene.repair_preserve_ik = BoolProperty(
         name=t('Scene.repair_preserve_ik.label'),
         description=t('Scene.repair_preserve_ik.desc'),
-        default=True
+        default=False
     )
 
     Scene.repair_preserve_fk = BoolProperty(
         name=t('Scene.repair_preserve_fk.label'),
         description=t('Scene.repair_preserve_fk.desc'),
-        default=True
+        default=False
     )
 
     Scene.repair_preserve_constraints = BoolProperty(
         name=t('Scene.repair_preserve_constraints.label'),
         description=t('Scene.repair_preserve_constraints.desc'),
-        default=True
+        default=False
     )
+
+    Scene.repair_separate_mmd_overlays = BoolProperty(
+        name=t('Scene.repair_separate_mmd_overlays.label'),
+        description=t('Scene.repair_separate_mmd_overlays.desc'),
+        default=False
+    )
+    Scene.repair_remove_duplicate_shadows = BoolProperty(
+        name=t('Scene.repair_remove_duplicate_shadows.label'),
+        description=t('Scene.repair_remove_duplicate_shadows.desc'),
+        default=False
+    )
+    Scene.repair_apply_geometry_modifiers = BoolProperty(
+        name=t('Scene.repair_apply_geometry_modifiers.label'),
+        description=t('Scene.repair_apply_geometry_modifiers.desc'),
+        default=False
+    )
+    Scene.repair_simple_join_meshes = BoolProperty(
+        name=t('Scene.repair_simple_join_meshes.label'),
+        description=t('Scene.repair_simple_join_meshes.desc'),
+        default=False
+    )
+
 
     Scene.repair_rename_bones = BoolProperty(
         name=t('Scene.repair_rename_bones.label'),

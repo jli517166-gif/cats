@@ -33,8 +33,11 @@ import platform
 from mathutils import Matrix
 
 from . import common as Common
+from . import compat as Compat
 from . import translate as Translate
 from . import armature_bones as Bones
+from . import bone_axis_repair
+from . import model_profile
 from .common import version_2_79_or_older
 from .register import register_wrap
 from .translations import t
@@ -62,6 +65,13 @@ def _edit_bone_parent(edit_bones, child_name, parent_name):
     return True
 
 
+def _safe_edit_bone_name(bone):
+    try:
+        return bone.name
+    except UnicodeDecodeError:
+        return None
+
+
 def _standard_parent_map(edit_bones):
     def first_existing(*names):
         for name in names:
@@ -69,9 +79,13 @@ def _standard_parent_map(edit_bones):
                 return name
         return None
 
-    chest_parent = first_existing('Upper Chest', 'Chest', 'Spine', 'Hips')
-    neck_parent = first_existing('Upper Chest', 'Chest', 'Spine', 'Hips')
+    # Both spellings are used in the wild: CATS itself produces "Upper Chest" while
+    # VRM/VRChat models usually ship "UpperChest".
+    upper_chest = first_existing('Upper Chest', 'UpperChest')
+    chest_parent = first_existing(upper_chest, 'Chest', 'Spine', 'Hips')
+    neck_parent = first_existing(upper_chest, 'Chest', 'Spine', 'Hips')
     head_parent = first_existing('Neck', neck_parent)
+    head = first_existing('Head', head_parent)
     left_shoulder_parent = chest_parent
     right_shoulder_parent = chest_parent
     left_arm_parent = first_existing('Left shoulder', left_shoulder_parent)
@@ -80,6 +94,9 @@ def _standard_parent_map(edit_bones):
     right_elbow_parent = first_existing('Right arm', right_arm_parent)
     left_wrist_parent = first_existing('Left elbow', 'Left arm', left_arm_parent)
     right_wrist_parent = first_existing('Right elbow', 'Right arm', right_arm_parent)
+    # The wrist bone itself (not its parent) has to hold the fingers
+    left_wrist = first_existing('Left wrist', 'Left hand', 'LeftHand')
+    right_wrist = first_existing('Right wrist', 'Right hand', 'RightHand')
     left_leg_parent = first_existing('Left leg', 'Hips')
     right_leg_parent = first_existing('Right leg', 'Hips')
     left_knee_parent = first_existing('Left knee', 'Left leg', 'Hips')
@@ -111,42 +128,125 @@ def _standard_parent_map(edit_bones):
         'Right toe': right_ankle_parent,
         'Left leg 2': left_leg_parent,
         'Right leg 2': right_leg_parent,
-        'LeftEye': head_parent,
-        'RightEye': head_parent,
-        'Eye_L': head_parent,
-        'Eye_R': head_parent,
+        # The eye bones belong to the Head, not to the Head's parent
+        'LeftEye': head,
+        'RightEye': head,
+        'Eye_L': head,
+        'Eye_R': head,
+        'EyeL': head,
+        'EyeR': head,
         'Breast_L': chest_parent,
         'Breast_R': chest_parent,
     }
 
-    if edit_bones.get('Upper Chest'):
-        parent_map['Upper Chest'] = 'Chest'
+    if upper_chest:
+        parent_map[upper_chest] = first_existing('Chest', 'Spine', 'Hips')
 
-    for side, wrist_parent in (('L', left_wrist_parent), ('R', right_wrist_parent)):
+    # Finger roots belong to the *wrist* bone, not to the wrist's parent (that bug left the
+    # hand without any children while the fingers hung off the forearm).
+    for side, wrist in (('L', left_wrist), ('R', right_wrist)):
+        if not wrist:
+            continue
         for finger in ('Thumb', 'IndexFinger', 'MiddleFinger', 'RingFinger', 'LittleFinger'):
             root = 'Thumb0_' + side if finger == 'Thumb' else finger + '1_' + side
             second = 'Thumb1_' + side if finger == 'Thumb' else finger + '2_' + side
             third = 'Thumb2_' + side if finger == 'Thumb' else finger + '3_' + side
-            parent_map[root] = wrist_parent
+            parent_map[root] = wrist
             parent_map[second] = root
             parent_map[third] = second
 
     return parent_map
 
 
-def repair_standard_hierarchy(armature):
+# Torso bones whose original helper may stay in the chain (MMD keeps 上半身1 between 上半身 and 上半身2)
+_TORSO_CHAIN_BONES = ('Spine', 'Chest', 'Upper Chest', 'UpperChest', 'Neck')
+
+
+def repair_standard_hierarchy(armature, bone_hierarchy=None):
     edit_bones = armature.data.edit_bones
 
+    # The repair renames bones, so a bone can only be followed by its rest position (bones never
+    # move during a repair, names do).
+    original_by_position = [(info[1], name, info[0]) for name, info in (bone_hierarchy or {}).items()]
+
+    def original_of(bone):
+        for head, name, parent in original_by_position:
+            if (bone.head - head).length <= 1e-5:
+                return name, parent
+        return None, None
+
     for child_name, parent_name in _standard_parent_map(edit_bones).items():
-        if child_name in edit_bones and (parent_name is None or parent_name in edit_bones):
-            _edit_bone_parent(edit_bones, child_name, parent_name)
+        if child_name not in edit_bones:
+            continue
+        if parent_name is not None and parent_name not in edit_bones:
+            continue
+
+        # Keep the bone that sat between the two in the *original* chain: MMD has 上半身1 between
+        # 上半身 (Spine) and 上半身2 (Chest), and pulling Chest straight under Spine skipped it - the
+        # waist then bent on a single joint. Only the torso is handled; on the limbs the repair
+        # intentionally flattens the twist bones out of the chain.
+        target = parent_name
+        # Only the chest keeps an intermediate bone (MMD 上半身1 between 上半身 and 上半身2).
+        # Applying it to Neck/Spine as well let a spine helper stay between Chest and Neck on
+        # hand made rigs, which broke the chain the other way round.
+        if target is not None and bone_hierarchy and child_name == 'Chest':
+            original_name, original_parent = original_of(edit_bones[child_name])
+            if original_name and original_parent and original_parent != target:
+                parent_info = bone_hierarchy.get(original_parent)
+                if parent_info is not None:
+                    survivor = Common.find_bone_at_position(armature, parent_info[1])
+                    if (survivor and survivor != child_name and survivor != target
+                            and survivor in edit_bones):
+                        low, high = sorted((edit_bones[target].head.z, edit_bones[child_name].head.z))
+                        if low + 1e-5 < edit_bones[survivor].head.z < high - 1e-5:
+                            target = survivor
+
+        _edit_bone_parent(edit_bones, child_name, target)
+
+    # Make the torso chain contiguous: with an intermediate bone in the chain the bone above kept its
+    # own tail, so the two crossed and looked "not attached" (Spine 0.916->1.098 while UpperBody1
+    # started at 1.004). Every chain bone now ends where the next one starts - only tails move, the
+    # heads define the deformation and stay exactly where they were. Hips is left alone, its
+    # orientation belongs to the hip placement logic below.
+    for parent_name, child_name in (('Spine', 'Chest'), ('Chest', 'Neck'), ('Neck', 'Head')):
+        parent = edit_bones.get(parent_name)
+        child = edit_bones.get(child_name)
+        if parent is None or child is None:
+            continue
+        chain = []
+        walker = child
+        while walker is not None:
+            chain.append(walker)
+            if walker == parent:
+                break
+            walker = walker.parent
+        if not chain or chain[-1] != parent:
+            continue
+        chain.reverse()
+        for index in range(len(chain) - 1):
+            upper, lower = chain[index], chain[index + 1]
+            if (upper.tail - lower.head).length > 1e-5:
+                upper.tail = lower.head
 
     hips = edit_bones.get('Hips')
-    if hips:
-        hips.parent = None
-        for bone in edit_bones:
-            if bone != hips and bone.parent is None and bone.name in Bones.dont_delete_these_main_bones:
-                _edit_bone_parent(edit_bones, bone.name, 'Hips')
+    if not hips:
+        return
+
+    hips.parent = None
+    for bone in edit_bones:
+        if bone != hips and bone.parent is None and bone.name in Bones.dont_delete_these_main_bones:
+            _edit_bone_parent(edit_bones, bone.name, 'Hips')
+
+    # Anything still without a parent forms a *second* root of the armature. MMD rigs for
+    # example leave their control cluster (ParentNode -> Center / LegIKParent / ControlNode)
+    # as a separate root, which means moving one root does not move the other - the rig would
+    # fall apart when animated. VRChat expects a single hierarchy, so attach the leftovers
+    # under Hips. Reparenting does not move a bone (EditBone head/tail are armature space),
+    # so the rest pose and every constraint keep working.
+    for bone in edit_bones:
+        if bone == hips or bone.parent is not None:
+            continue
+        _edit_bone_parent(edit_bones, bone.name, 'Hips')
 
 
 def preserve_children_before_delete(edit_bones, bones_to_delete, reparent_targets):
@@ -179,11 +279,12 @@ def preserve_children_before_delete(edit_bones, bones_to_delete, reparent_target
 
 def standard_hierarchy_chains(armature):
     bones = armature.data.bones
-    chest_parent = 'Upper Chest' if 'Upper Chest' in bones else 'Chest'
+    upper_chest = 'Upper Chest' if 'Upper Chest' in bones else ('UpperChest' if 'UpperChest' in bones else None)
+    chest_parent = upper_chest or 'Chest'
 
     torso = ['Hips', 'Spine', 'Chest']
-    if chest_parent == 'Upper Chest':
-        torso.append('Upper Chest')
+    if upper_chest:
+        torso.append(upper_chest)
     torso.extend(['Neck', 'Head'])
 
     return [
@@ -200,7 +301,7 @@ def _scene_bool(scene, name, default=True):
 
 
 def _repair_options_from_scene(scene):
-    scope = getattr(scene, 'repair_model_scope', 'FULL')
+    scope = getattr(scene, 'repair_model_scope', 'SAFE')
     model_type = getattr(scene, 'repair_model_type', 'AUTO')
 
     options = {
@@ -234,6 +335,11 @@ def _repair_options_from_scene(scene):
             'remove_rigidbodies_joints': False,
             'combine_mats': False,
         })
+    elif scope == 'SIMPLE':
+        # The reducer owns bone and weight changes. The regular full repair rewrites the
+        # control graph and would erase the distinction between main and helper bones.
+        options.update({'join_meshes': False, 'connect_bones': False,
+                        'remove_zero_weight': False, 'remove_rigidbodies_joints': False})
     elif scope == 'ARMATURE':
         options.update({
             'shapekeys': False,
@@ -315,9 +421,27 @@ def _repair_options_from_scene(scene):
         options['connect_bones'] = False
         options['remove_zero_weight'] = False
 
-    options['preserve_ik'] = _scene_bool(scene, 'repair_preserve_ik', True)
-    options['preserve_fk'] = _scene_bool(scene, 'repair_preserve_fk', True)
-    options['preserve_constraints'] = _scene_bool(scene, 'repair_preserve_constraints', True)
+    options['preserve_ik'] = _scene_bool(scene, 'repair_preserve_ik', False)
+    options['preserve_fk'] = _scene_bool(scene, 'repair_preserve_fk', False)
+    options['preserve_constraints'] = _scene_bool(scene, 'repair_preserve_constraints', False)
+    # SIMPLE changes weights only. The other scopes can opt in to geometry edits.
+    for name in ('separate_mmd_overlays', 'remove_duplicate_shadows', 'apply_geometry_modifiers'):
+        options[name] = scope != 'SIMPLE' and _scene_bool(scene, 'repair_' + name, False)
+
+    if scope == 'SIMPLE':
+        # This preset deliberately bakes away the imported control rig. The
+        # protection switches belong to the other presets and never override it.
+        options['preserve_ik'] = False
+        options['preserve_fk'] = False
+        options['preserve_constraints'] = False
+    options['simple_join_meshes'] = scope == 'SIMPLE' and _scene_bool(scene, 'repair_simple_join_meshes', False)
+
+    if scope == 'SAFE':
+        # "Safe Rig Repair" promises to keep the IK/FK setup usable, so it always keeps the
+        # constraints no matter what the individual switches say.
+        options['preserve_ik'] = True
+        options['preserve_fk'] = True
+        options['preserve_constraints'] = True
     options['armature_pipeline'] = (
         options['rename_bones']
         or options['weights']
@@ -348,9 +472,180 @@ def _is_protected_repair_bone(name, protected_names, protection_kwargs):
     )
 
 
-def _repair_profile_allows(options, *profiles):
-    model_type = options['model_type']
-    return model_type == 'AUTO' or model_type in profiles
+def _uses_mmd_materials(model_type, meshes):
+    """Infer PMX from this model so a separate MMD rig cannot change FBX viewport shading."""
+    return model_type == 'MMD' or (model_type == 'AUTO' and any(
+        Common.is_mmd_material(slot.material) for mesh in meshes for slot in mesh.material_slots))
+
+
+def _align_repair_axes(armature, model_type):
+    """Return to the prior mode because axis edits require Edit Mode even after binding."""
+    mode = armature.mode
+    imported_fbx = model_type == 'FBX_XPS'
+    Common.set_active(armature)
+    try:
+        if imported_fbx and mode == 'EDIT':
+            Common.switch('OBJECT')
+        protected = bone_axis_repair.external_axis_references(armature) if imported_fbx else ()
+        weighted = set()
+        if imported_fbx:
+            for mesh in Common.get_meshes_objects(armature_name=armature.name, check=False):
+                weighted.update(Common.get_used_vertex_group_names(mesh))
+        markers = bone_axis_repair.unused_finger_end_markers(armature, weighted, protected) if imported_fbx else ()
+        Common.switch('EDIT')
+        return bone_axis_repair.align_named_joints(
+            armature.data.edit_bones, imported_fbx=imported_fbx, export_markers=markers,
+            weighted=weighted, protected=protected)
+    finally:
+        Common.switch(mode)
+
+
+def _finish_repair_axes(armature, options, locked_axes, *, automatic_only=False):
+    """Apply the same imported-rig axis pass regardless of the selected repair scope."""
+    profile = options['model_type']
+    if profile == 'FBX_XPS':
+        if locked_axes or bone_axis_repair.has_authored_pose(armature):
+            print('Automatic FBX/XPS axis repair: 0 changed (authored rig or pose).')
+            return
+    elif automatic_only or not options['connect_bones']:
+        return
+    _align_repair_axes(armature, profile)
+
+
+def _repair_geometry_counts(meshes):
+    """Count original mesh data so topology changes can be checked in repair logs."""
+    return sum(len(mesh.data.vertices) for mesh in meshes), sum(len(mesh.data.polygons) for mesh in meshes)
+
+
+def _repair_shadow_objects(meshes, options):
+    """Hide verified duplicate surfaces in the shader unless mesh deletion is explicitly enabled."""
+    if not options['materials']:
+        return meshes, []
+    duplicates = Common.mark_duplicate_shadow_surfaces(meshes)
+    if not options['remove_duplicate_shadows']:
+        Common.suppress_duplicate_shadow_materials(duplicates)
+        return meshes, duplicates
+    kept = [mesh for mesh in meshes if mesh not in duplicates]
+    vertices, faces = _repair_geometry_counts(duplicates)
+    count = Common.remove_marked_duplicate_shadows(duplicates)
+    print('Removed %d duplicate shadow mesh(es); vertices -%d, faces -%d.' %
+          (count, vertices, faces))
+    return kept, []
+
+
+def _restore_repair_view(saved_data, duplicate_shadows):
+    """Keep redundant shadow objects invisible in Solid, which ignores shader transparency."""
+    saved_data.load()
+    for mesh in duplicate_shadows:
+        mesh.hide_render = True
+        mesh.hide_set(True)
+    if duplicate_shadows:
+        print('Hid %d verified duplicate shadow mesh(es) with geometry retained.' % len(duplicate_shadows))
+
+
+def _repair_optional_faces(mesh, options):
+    """Audit each opt-in edit separately so its face and vertex changes are attributable."""
+    for option, edit, label in (
+        ('separate_mmd_overlays', Common.separate_mmd_overlay_faces, 'Separated MMD overlay'),
+        ('remove_duplicate_shadows', Common.remove_joined_duplicate_shadow_faces, 'Removed duplicate shadow'),
+    ):
+        if not options[option]:
+            continue
+        vertices, faces = _repair_geometry_counts((mesh,))
+        count = edit(mesh)
+        after_vertices, after_faces = _repair_geometry_counts((mesh,))
+        print('%s %d face(s) on %s; vertices %+d, faces %+d.' %
+              (label, count, mesh.name, after_vertices - vertices, after_faces - faces))
+
+
+def _join_repair_meshes(armature, meshes, options, duplicate_shadows):
+    """Keep per-object modifiers live when joining would apply or discard them without consent."""
+    opt_in_types = {'MIRROR', 'DECIMATE', 'SUBSURF'}
+    modifiers = [modifier for mesh in meshes if mesh not in duplicate_shadows for modifier in mesh.modifiers
+                 if modifier.type != 'ARMATURE']
+    if any(modifier.type not in opt_in_types for modifier in modifiers) or (
+            modifiers and not options['apply_geometry_modifiers']):
+        print('Kept %d modifier(s) on %d mesh(es); skipped mesh join.' % (len(modifiers), len(meshes)))
+        return meshes
+    vertices, faces = _repair_geometry_counts(meshes)
+    Common.join_meshes(armature_name=armature.name, apply_transformations=False,
+                       repair_shape_keys=options['shapekeys'], check_meshes=False,
+                       exclude_meshes=duplicate_shadows)
+    current = Common.get_meshes_objects(armature_name=armature.name, check=False)
+    after_vertices, after_faces = _repair_geometry_counts(current)
+    print('Mesh join: %d → %d objects; vertices %+d, faces %+d.' %
+          (len(meshes), len(current), after_vertices - vertices, after_faces - faces))
+    return current
+
+
+def _join_simple_meshes(armature, meshes, options, duplicate_shadows):
+    """Reduce renderer count without consuming animated meshes or independently attached objects."""
+    blocked = [mesh for mesh in meshes
+               if mesh.parent_type == 'BONE' or mesh.animation_data or mesh.children or mesh.constraints
+               or mesh.data.animation_data or (mesh.data.shape_keys and mesh.data.shape_keys.animation_data)]
+    if blocked:
+        print('Kept %d mesh object(s) separate; %d have independent attachments or animation data.' %
+              (len(meshes), len(blocked)))
+        return meshes
+    return _join_repair_meshes(armature, meshes, options, duplicate_shadows)
+
+
+def _repair_materials_and_binding(context, options, saved_data, verify_controls=False, locked_axes=False):
+    """Repair materials and binding, optionally checking the IK/FK graph."""
+    armature = Common.get_armature()
+    if armature is None:
+        return {'CANCELLED'}
+    Common.set_active(armature)
+    if armature.mode != 'OBJECT':
+        Common.switch('OBJECT')
+    meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
+    if not meshes:
+        return {'CANCELLED'}
+    if verify_controls:
+        from . import preserve_rig
+        control_snapshot = preserve_rig.snapshot(armature)
+    meshes, duplicate_shadows = _repair_shadow_objects(meshes, options)
+
+    for mesh in meshes:
+        Common.set_active(mesh)
+        if options['materials']:
+            Common.clean_material_names(mesh)
+            Common.repair_materials(mesh)
+        if options['shapekeys'] and Common.has_shapekeys(mesh):
+            Common.sort_shape_keys(mesh.name)
+            # This is the final sort, after name normalization. Persist exactly
+            # what the next repair will see so its equality fast path can return.
+            Common.save_shapekey_order(mesh.name, force=True)
+        if options['uvs']:
+            for uv_layer in mesh.data.uv_layers:
+                for loop in uv_layer.data:
+                    if math.isnan(loop.uv.x):
+                        loop.uv.x = 0.0
+                    if math.isnan(loop.uv.y):
+                        loop.uv.y = 0.0
+        # Keep original object parenting and modifier order. Add an Armature
+        # modifier only when a parented mesh is otherwise unable to deform.
+        if mesh.parent == armature and not any(
+                mod.type == 'ARMATURE' and mod.object == armature for mod in mesh.modifiers):
+            modifier = mesh.modifiers.new('Armature', 'ARMATURE')
+            modifier.object = armature
+        if options['materials']:
+            _repair_optional_faces(mesh, options)
+
+    if options['simple_join_meshes']:
+        meshes = _join_simple_meshes(armature, meshes, options, duplicate_shadows)
+    Common.set_active(armature)
+    if verify_controls:
+        preserve_rig.finish(context, armature, control_snapshot,
+                            attach_helpers=options['hierarchy'] and options['preserve_ik'])
+        _finish_repair_axes(armature, options, locked_axes, automatic_only=True)
+    Common.reset_context_scenes()
+    if _uses_mmd_materials(options['model_type'], meshes):
+        set_material_shading()
+    else:
+        _ensure_neutral_solid_shading()
+    _restore_repair_view(saved_data, duplicate_shadows)
+    return {'FINISHED'}
 
 
 @register_wrap
@@ -387,22 +682,57 @@ class FixArmature(bpy.types.Operator):
 
         saved_data = Common.SavedData()
 
-        is_vrm = False
-        if len(Common.get_meshes_objects()) == 0:
-            for mesh in Common.get_meshes_objects(mode=2):
-                if mesh.name.endswith(('.baked', '.baked0')):
-                    is_vrm = True  # TODO
-            if not is_vrm:
-                Common.show_error(3.8, t('FixArmature.error.noMesh'))
-                return {'CANCELLED'}
+        armature = Common.get_armature()
+        model_meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
+        repair_options = _repair_options_from_scene(context.scene)
+        requested = repair_options['model_type']
+        repair_options['model_type'], evidence = model_profile.resolve_profile(requested, armature, model_meshes)
+        print('Model profile: %s -> %s (%s).' % (requested, repair_options['model_type'], evidence))
+        locked_axes = repair_options['model_type'] == 'FBX_XPS' and bone_axis_repair.has_authored_pose(armature)
+        is_vrm = repair_options['model_type'] == 'VRM'
+        loose_vrm_meshes = [
+            mesh for mesh in Common.get_meshes_objects(mode=2, check=False)
+            if mesh.parent is None and mesh.name.endswith(('.baked', '.baked0'))
+            and not any(mod.type == 'ARMATURE' and mod.object is not None for mod in mesh.modifiers)
+        ] if is_vrm and len(Common.get_armature_objects()) == 1 else []
+        if not model_meshes and not loose_vrm_meshes:
+            Common.show_error(3.8, t('FixArmature.error.noMesh'))
+            return {'CANCELLED'}
 
         print('\nFixing Model:\n')
 
-        repair_options = _repair_options_from_scene(context.scene)
+        if repair_options['scope'] == 'AXES':
+            armature = Common.get_armature()
+            if bone_axis_repair.has_authored_pose(armature):
+                print('Axis repair: 0 bones changed; the rig has constraints, animation or a pose.')
+                self.report({'WARNING'}, t('FixArmature.axes.protected'))
+                return {'CANCELLED'}
+            changed, tested = _align_repair_axes(armature, repair_options['model_type'])
+            self.report({'INFO'}, t('FixArmature.axes.result') % (changed, tested))
+            return {'FINISHED'}
+        if repair_options['scope'] == 'SIMPLE':
+            result = _repair_materials_and_binding(context, repair_options, saved_data)
+            if result == {'FINISHED'}:
+                from .simple_skeleton import simplify_skeleton
+                count, merged = simplify_skeleton(armature)
+                _finish_repair_axes(armature, repair_options, locked_axes, automatic_only=True)
+                self.report({'INFO'}, 'Simple skeleton: merged %d bones and %d vertex groups' % (count, merged))
+            return result
+        if (repair_options['preserve_ik'] or repair_options['preserve_fk']
+                or repair_options['preserve_constraints']):
+            result = _repair_materials_and_binding(
+                context, repair_options, saved_data, verify_controls=True, locked_axes=locked_axes)
+            if result == {'FINISHED'}:
+                self.report({'INFO'}, t('FixArmature.fixedSuccess'))
+            return result
         protection_kwargs = _repair_protection_kwargs(repair_options)
         wm = bpy.context.window_manager
         armature = Common.set_default_stage()
 
+        # Remember the hierarchy as it is now: deleted helper bones (the MMD "D"/dummy twins) take
+        # the correct parent of their children with them, so the children can be re-attached to the
+        # joint their parent represented once the repair is done.
+        bone_hierarchy = Common.snapshot_bone_hierarchy(armature)
         # Check if bone matrix == world matrix, important for xps models
         x_cord, y_cord, z_cord, fbx = Common.get_bone_orientations(armature)
 
@@ -461,7 +791,7 @@ class FixArmature(bpy.types.Operator):
         print('DOUBLES END')
 
         # Check if model is mmd model
-        if repair_options['model_specific'] and mmd_tools_installed and _repair_profile_allows(repair_options, 'MMD'):
+        if repair_options['model_specific'] and mmd_tools_installed and repair_options['model_type'] == 'MMD':
             mmd_root = None
             try:
                 mmd_root = armature.parent.mmd_root
@@ -471,9 +801,9 @@ class FixArmature(bpy.types.Operator):
             # Perform mmd specific operations
             if mmd_root:
 
-                # Set correct mmd shading
-                mmd_root.use_toon_texture = False
-                mmd_root.use_sphere_texture = False
+                # Keep the imported MMD toon and sphere texture controls. Turning
+                # them off changes every material's shader factors and makes
+                # dark regions of PMX models render nearly black.
 
                 # Convert mmd bone morphs into shape keys
                 if hasattr(mmd_root, 'bone_morphs') and len(mmd_root.bone_morphs) > 0:
@@ -500,23 +830,15 @@ class FixArmature(bpy.types.Operator):
         # Perform source engine specific operations
         # Check if model is source engine model
         source_engine = repair_options['model_type'] == 'SOURCE'
-        if repair_options['model_specific'] and _repair_profile_allows(repair_options, 'SOURCE'):
-            for bone in armature.pose.bones:
-                if bone.name.startswith('ValveBiped'):
-                    source_engine = True
-                    break
-
         # Remove unused animation data
-        if repair_options['model_specific'] and armature.animation_data and armature.animation_data.action and armature.animation_data.action.name == 'ragdoll':
+        if source_engine and repair_options['model_specific'] and armature.animation_data and armature.animation_data.action and armature.animation_data.action.name == 'ragdoll':
             armature.animation_data_clear()
-            source_engine = True
 
         # Delete unused VTA mesh
-        if repair_options['clean_objects'] and repair_options['model_specific']:
+        if source_engine and repair_options['clean_objects'] and repair_options['model_specific']:
             for mesh in Common.get_meshes_objects(mode=1):
                 if mesh.name == 'VTA vertices':
                     Common.delete_hierarchy(mesh)
-                    source_engine = True
                     break
 
         if repair_options['clean_objects'] and source_engine:
@@ -532,14 +854,17 @@ class FixArmature(bpy.types.Operator):
 
         # Find 3D view
         view_area = None
-        for area in bpy.context.screen.areas:
+        for area in getattr(bpy.context.screen, 'areas', []) if bpy.context.screen else []:
             if area.type == 'VIEW_3D':
                 view_area = area.spaces[0]
                 break
 
         if view_area:
-            view_area.clip_start = 0.01
-            view_area.clip_end = 300
+            try:
+                view_area.clip_start = 0.01
+                view_area.clip_end = 300
+            except (AttributeError, TypeError):
+                pass
 
         if version_2_79_or_older():
             # Set better bone view
@@ -550,29 +875,38 @@ class FixArmature(bpy.types.Operator):
             armature.layers[0] = True
 
             # Disable backface culling
-            area = next(area for area in bpy.context.screen.areas if area.type == 'VIEW_3D')
-            space = next(space for space in area.spaces if space.type == 'VIEW_3D')
-            space.show_backface_culling = True  # set the viewport shading
+            try:
+                area = next(area for area in bpy.context.screen.areas if area.type == 'VIEW_3D')
+                space = next(space for space in area.spaces if space.type == 'VIEW_3D')
+                space.show_backface_culling = True  # set the viewport shading
+            except (AttributeError, StopIteration, TypeError):
+                pass
         else:
             armature.data.display_type = 'OCTAHEDRAL'
-            if hasattr(armature, 'draw_type'):
+            # IMPORTANT: mmd_tools installs a compatibility alias that maps
+            # Object.draw_type onto Object.display_type, so `hasattr(obj, 'draw_type')`
+            # is True even on Blender 5.x. Writing the legacy 'WIRE' value therefore
+            # sets Object.display_type = 'WIRE', which draws the armature as wireframe
+            # and makes all bones disappear from the 3D view (they stay in the bone
+            # list). On Blender 2.80+ the armature must keep a solid display.
+            if version_2_79_or_older() and hasattr(armature, 'draw_type'):
                 armature.draw_type = 'WIRE'
-            elif hasattr(armature, 'display_type'):
-                armature.display_type = 'WIRE'
+            elif getattr(armature, 'display_type', None) == 'WIRE':
+                armature.display_type = 'SOLID'
             armature.show_in_front = True
             armature.data.show_bone_custom_shapes = False
             # context.space_data.overlay.show_transparent_bones = True
             if view_area:
-                view_area.shading.show_backface_culling = True
+                try:
+                    view_area.shading.show_backface_culling = True
+                except (AttributeError, TypeError):
+                    pass
 
             # Set the Color Management View Transform to "Standard" instead of the Blender default "Filmic"
             try:
                 context.scene.view_settings.view_transform = 'Standard'
             except TypeError:
                 print('Color Management View Transform "Standard" not found!')
-
-            # Set shading to 3D view
-            set_material_shading()
 
         # Remove Rigidbodies and joints
         if repair_options['clean_objects'] and repair_options['remove_rigidbodies_joints']:
@@ -648,16 +982,16 @@ class FixArmature(bpy.types.Operator):
             Common.remove_unused_objects()
 
         # Fix VRM meshes being outside of the armature
-        if repair_options['model_type'] == 'VRM':
-            is_vrm = True
-        if is_vrm:
-            for mesh in Common.get_meshes_objects(mode=2):
-                if mesh.name.endswith(('.baked', '.baked0')):
-                    mesh.parent = armature  # TODO
+        if loose_vrm_meshes and repair_options['model_specific'] and repair_options['hierarchy']:
+            for mesh in loose_vrm_meshes:
+                world = mesh.matrix_world.copy()
+                mesh.parent = armature
+                mesh.matrix_world = world
+            print('Re-attached %d loose VRM mesh(es).' % len(loose_vrm_meshes))
 
         # Check if weird FBX model
         print('CHECK TRANSFORMS:', armature.scale[0], armature.scale[1], armature.scale[2])
-        if repair_options['transforms'] and _repair_profile_allows(repair_options, 'FBX_XPS') \
+        if repair_options['transforms'] and repair_options['model_type'] == 'FBX_XPS' \
                 and round(armature.scale[0], 2) == 0.01 \
                 and round(armature.scale[1], 2) == 0.01 \
                 and round(armature.scale[2], 2) == 0.01:
@@ -681,12 +1015,12 @@ class FixArmature(bpy.types.Operator):
         if repair_options['transforms']:
             Common.apply_transforms()
 
+        meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
+        meshes, duplicate_shadows = _repair_shadow_objects(meshes, repair_options)
+
         # Puts all meshes into a list and joins them if selected
         if repair_options['join_meshes']:
-            meshes = [Common.join_meshes(repair_shape_keys=repair_options['shapekeys'])]
-        else:
-            meshes = Common.get_meshes_objects()
-        meshes = [mesh for mesh in meshes if mesh]
+            meshes = _join_repair_meshes(armature, meshes, repair_options, duplicate_shadows)
 
         fixed_uv_coords = 0
         for mesh in meshes:
@@ -741,14 +1075,8 @@ class FixArmature(bpy.types.Operator):
                 if all_transparent:
                     for mat_slot in mesh.material_slots:
                         mat_slot.material.alpha = 1
-            else:
-                if repair_options['materials']:
-                    # Make materials exportable in Blender 2.80 and remove glossy mmd shader look
-                    # Common.remove_toon_shader(mesh)
-                    if mmd_tools_installed:
-                        Common.fix_mmd_shader(mesh)
-                    Common.fix_vrm_shader(mesh)
-                    Common.add_principled_shader(mesh)
+            elif repair_options['materials']:
+                Common.repair_materials(mesh)
 
             # Reorders vrc shape keys to the correct order
             if repair_options['shapekeys']:
@@ -758,6 +1086,7 @@ class FixArmature(bpy.types.Operator):
             if repair_options['shapekeys'] and Common.has_shapekeys(mesh):
                 for shapekey in mesh.data.shape_keys.key_blocks:
                     shapekey.name = Translate.fix_jp_chars(shapekey.name)
+                Common.save_shapekey_order(mesh.name, force=True)
 
             # Fix faulty UV coordinates
             if repair_options['uvs']:
@@ -770,15 +1099,23 @@ class FixArmature(bpy.types.Operator):
                             uv.data[vert].uv.y = 0
                             fixed_uv_coords += 1
 
+            if repair_options['materials']:
+                _repair_optional_faces(mesh, repair_options)
+
         if not repair_options['armature_pipeline']:
+            _finish_repair_axes(armature, repair_options, locked_axes, automatic_only=True)
             Common.reset_context_scenes()
+            if _uses_mmd_materials(repair_options['model_type'], meshes):
+                set_material_shading()
+            else:
+                _ensure_neutral_solid_shading()
             if fixed_uv_coords:
-                saved_data.load()
+                _restore_repair_view(saved_data, duplicate_shadows)
                 Common.show_error(6.2, [t('FixArmature.error.faultyUV1', uvcoord=str(fixed_uv_coords)),
                                           t('FixArmature.error.faultyUV2'),
                                           t('FixArmature.error.faultyUV3')])
                 return {'FINISHED'}
-            saved_data.load()
+            _restore_repair_view(saved_data, duplicate_shadows)
             self.report({'INFO'}, t('FixArmature.fixedSuccess'))
             return {'FINISHED'}
 
@@ -786,10 +1123,16 @@ class FixArmature(bpy.types.Operator):
         to_translate = []
         for bone in armature.data.bones:
             bone.hide = False
-            to_translate.append(bone.name)
+            name = _safe_edit_bone_name(bone)
+            if name is None:
+                continue
+            to_translate.append(name)
         Translate.update_dictionary(to_translate)
         for bone in armature.data.bones:
-            bone.name, translated = Translate.translate(bone.name)
+            name = _safe_edit_bone_name(bone)
+            if name is None:
+                continue
+            bone.name, translated = Translate.translate(name)
 
         # Armature should be selected
         Common.set_default_stage()
@@ -886,11 +1229,21 @@ class FixArmature(bpy.types.Operator):
         ]
 
         # Standardize names
+        Common.rename_biped_bones(armature)
+        # "Head 1" / "Head_1" / "Head.001" are the Head bone of the model - without this the
+        # standard hierarchy pass cannot find it at all
+        Common.normalize_standard_bone_suffixes(armature)
+        # Rigs that stack helpers on a joint can end up without "Left elbow" / "Left leg" - the
+        # chain knows where they are
+        Common.rescue_limb_chain_names(armature)
+
         for bone in armature.data.edit_bones:
             current_step += 1
             wm.progress_update(current_step)
 
-            name = bone.name
+            name = _safe_edit_bone_name(bone)
+            if name is None:
+                continue
 
             # Always uppercase at the start and after an underscore
             upper_name = ''
@@ -914,10 +1267,23 @@ class FixArmature(bpy.types.Operator):
                 if name.endswith(replacement[0]):
                     name = name[:-len(replacement[0])] + replacement[1]
 
-            # Remove digits from the start
+            # Remove digits from the start ("3_UpperArm" -> "UpperArm"). Only the leading number may
+            # go: glTF/VRM skeletons are full of names like "7.joint_HipMaster", where the previous
+            # code kept just the second chunk and collapsed every bone into "joint" (the whole rig
+            # then ended up as joint_001, joint_002, ...).
             name_split = name.split('_')
             if len(name_split) > 1 and name_split[0].isdigit():
-                name = name_split[1]
+                name = '_'.join(name_split[1:])
+
+            # A generic prefix like "joint_" carries no information ("joint_Neck" is the neck), so it
+            # is dropped - but never when nothing meaningful would be left.
+            for generic in ('joint_', 'Joint_', 'JOINT_', 'node_', 'Node_', 'object_', 'Object_'):
+                if name.startswith(generic) and len(name) > len(generic):
+                    name = name[len(generic):]
+
+            # "!" is an exporter marker (deform/IK), not part of the name
+            while name.startswith('!'):
+                name = name[1:]
 
             # Specific condition
             name_split = name.split('"')
@@ -999,7 +1365,13 @@ class FixArmature(bpy.types.Operator):
 
         # Standardize bone names again (new duplicate bones have ".001" in it)
         for bone in armature.data.edit_bones:
-            Common.rename_bone_preserve_weights(bone, bone.name.replace('.', '_'), armature=armature)
+            name = _safe_edit_bone_name(bone)
+            if name is None:
+                continue
+            try:
+                Common.rename_bone_preserve_weights(bone, name.replace('.', '_'), armature=armature)
+            except UnicodeDecodeError:
+                continue
 
         # Rename all the bones
         spines = []
@@ -1080,20 +1452,26 @@ class FixArmature(bpy.types.Operator):
         protected_control_bones = Common.get_ik_fk_control_bone_names(armature, **protection_kwargs)
         protected_control_parents = Common.snapshot_bone_parenting(armature, protected_control_bones)
 
-        # Remove un-needed bones, disconnect them and set roll to 0
+        # Disconnect before reparenting so Blender cannot snap heads to old tails.
+        # The original roll is part of the rig's local rotation frame.
         for bone in armature.data.edit_bones:
             if bone.name in Bones.bone_list or bone.name.startswith(tuple(Bones.bone_list_with)):
                 if _is_protected_repair_bone(bone.name, protected_control_bones, protection_kwargs):
                     bone.use_connect = False
-                    bone.roll = 0
                     continue
                 if bone.parent:
                     temp_list_reweight_bones[bone.name] = bone.parent.name
+                elif 'Hips' in armature.data.edit_bones and bone.name != 'Hips':
+                    # A root control bone (MMD's ControlNode for example) has no parent whose
+                    # weight it could be merged into. Removing it here would leave every mesh that
+                    # is bound to it with a vertex group that has no bone left (the vertices keep
+                    # their weight but stop following the model), so merge its weight into Hips -
+                    # which is where the rest of the control cluster ends up anyway.
+                    temp_list_reweight_bones[bone.name] = 'Hips'
                 else:
                     armature.data.edit_bones.remove(bone)
             else:
                 bone.use_connect = False
-                bone.roll = 0
 
         # Make Hips top parent and reparent other top bones to hips
         if 'Hips' in armature.data.edit_bones:
@@ -1207,14 +1585,6 @@ class FixArmature(bpy.types.Operator):
                     if neck.head[z_cord] == neck.tail[z_cord]:
                         neck.tail[z_cord] += 0.1
 
-        # Straighten up the head bone
-        if 'Head' in armature.data.edit_bones:
-            head = armature.data.edit_bones.get('Head')
-            head.tail[x_cord] = head.head[x_cord]
-            head.tail[y_cord] = head.head[y_cord]
-            if head.tail[z_cord] < head.head[z_cord]:
-                head.tail[z_cord] = head.head[z_cord] + 0.1
-
         # Correct arm bone positions for better looks
         Common.correct_bone_positions()
 
@@ -1322,7 +1692,7 @@ class FixArmature(bpy.types.Operator):
             print('FIX TWIST BONES')
             print(bones_to_delete)
             if repair_options['fix_twist_bones']:
-                Common.fix_twist_bones(mesh, bones_to_delete)
+                Common.fix_twist_bones(mesh, bones_to_delete, armature)
             print(bones_to_delete)
 
             # Add bones to parent reweight list
@@ -1512,12 +1882,14 @@ class FixArmature(bpy.types.Operator):
 
             # Delete Upper Chest, if selected
             if not repair_options['keep_upper_chest']:
-                if 'Upper Chest' in mesh.vertex_groups and 'Chest' in mesh.vertex_groups:
-                    Common.mix_weights(mesh, 'Upper Chest', 'Chest')
+                upper_chest_name = 'Upper Chest' if 'Upper Chest' in mesh.vertex_groups else (
+                    'UpperChest' if 'UpperChest' in mesh.vertex_groups else None)
+                if upper_chest_name and 'Chest' in mesh.vertex_groups:
+                    Common.mix_weights(mesh, upper_chest_name, 'Chest')
 
                     # Add bone to delete list
-                    if 'Upper Chest' not in bones_to_delete:
-                        bones_to_delete.append('Upper Chest')
+                    if upper_chest_name not in bones_to_delete:
+                        bones_to_delete.append(upper_chest_name)
 
         Common.unselect_all()
         Common.set_active(armature)
@@ -1528,6 +1900,14 @@ class FixArmature(bpy.types.Operator):
             bone_name for bone_name in bones_to_delete
             if not _is_protected_repair_bone(bone_name, protected_control_bones, protection_kwargs)
         ]
+
+        # Removing a bone that meshes still weight vertices to would leave those vertices with a
+        # dead vertex group (they keep a weight but no bone, so they stop following the model).
+        # Move any such weight onto the closest surviving bone before anything is removed.
+        reassigned = Common.reassign_weights_of_deleted_bones(armature, bones_to_delete)
+        if reassigned:
+            print('reassigned weights of %d deleted bone(s)' % reassigned)
+
         preserve_children_before_delete(armature.data.edit_bones, bones_to_delete, temp_list_reparent_bones)
 
         # Delete all the leftover bones from the merging process
@@ -1543,11 +1923,39 @@ class FixArmature(bpy.types.Operator):
                 _edit_bone_parent(armature.data.edit_bones, key, value)
 
         if repair_options['hierarchy']:
-            repair_standard_hierarchy(armature)
+            repair_standard_hierarchy(armature, bone_hierarchy)
             Common.restore_bone_parenting(armature, protected_control_parents)
+
+        # Bones whose parent was deleted (MMD "D"/dummy twins) were moved to whatever survived
+        # closest - often one joint too high. Put them back on the joint their parent represented,
+        # otherwise accessories (leg ties, bags, bells, ...) no longer follow the knee/chest.
+        if repair_options['armature_pipeline']:
+            Common.restore_orphan_bone_parents(armature, bone_hierarchy)
+            # A deform helper that sits exactly on a joint (MMD's ankle helper is a child of the
+            # *knee* helper, 40 cm away) is hung off that joint, so it really follows the foot.
+            Common.attach_aux_bones_to_nearest_joint(armature)
+            # Both passes above re-attach *any* bone whose parent was deleted, standard chain bones
+            # included (Neck ended up under a spine helper on MMD models). The standard chain wins,
+            # so it is put in order one final time.
+            if repair_options['hierarchy']:
+                repair_standard_hierarchy(armature, bone_hierarchy)
+
+        # A standard bone can still carry a ".001" afterwards (two bones wanted the same standard
+        # name and only one of them survived the merge) - the freed name has to be taken now, and
+        # the chain has to be put in order again because that bone was unknown to the pass above.
+        if Common.normalize_standard_bone_suffixes(armature) and repair_options['hierarchy']:
+            repair_standard_hierarchy(armature, bone_hierarchy)
 
         # Fix MMD twist bone names
         Common.fix_twist_bone_names(armature)
+
+        # Remove bone constraints before any bone gets deleted. VRChat does not support them,
+        # and a leftover IK constraint whose target bone was removed completely breaks the pose
+        # (the affected limb gets dragged towards the origin - the legs then look "glued
+        # together"). Which constraints survive is controlled by the "Preserve IK / FK /
+        # Constraints" switches; with all of them enabled this call changes nothing.
+        Common.delete_bone_constraints(
+            armature_name=armature.name, protect_ik_fk=True, **protection_kwargs)
 
         if repair_options['remove_zero_weight']:
             # Removes unused vertex groups
@@ -1556,10 +1964,6 @@ class FixArmature(bpy.types.Operator):
             # Zero weight bones should be deleted
             Common.delete_zero_weight(**protection_kwargs)
             Common.restore_bone_parenting(armature, protected_control_parents)
-
-        # Connect all bones with their children if they have exactly one
-        if repair_options['connect_bones']:
-            Common.fix_bone_orientations(armature, **protection_kwargs)
 
         if repair_options['weights'] or repair_options['hierarchy']:
             Common.repair_armature_binding(armature)
@@ -1574,6 +1978,25 @@ class FixArmature(bpy.types.Operator):
 
         # At this point, everything should be fixed and now we validate and give errors if needed
 
+        # Give the armature a single root. This runs for *every* repair scope because the
+        # "Make Hips top parent" step above detaches Hips from whatever used to be above it
+        # unconditionally; without normalising here a scope like "Weights Only" would leave the
+        # rig with two disconnected roots (Hips plus e.g. the MMD ParentNode control cluster)
+        # and moving one root would not move the other. Reparenting never moves a bone, so this
+        # is safe.
+        if repair_options['armature_pipeline']:
+            # enforce the standard chain one last time: every pass above may have re-parented a
+            # standard bone (protected controls are restored from a snapshot, orphan helpers are
+            # re-attached), and the standard chain has to win or the waist/neck comes out wrong.
+            if repair_options['hierarchy']:
+                repair_standard_hierarchy(armature, bone_hierarchy)
+            Common.attach_orphan_bones_to_hips(armature)
+            armature = Common.get_armature()
+            _finish_repair_axes(armature, repair_options, locked_axes)
+            bones = armature.data.edit_bones if armature.mode == 'EDIT' else armature.data.bones
+            print('Export repair bones: %d before, %d after.' %
+                  (len(bone_hierarchy), len(bones)))
+
         # The bone hierarchy needs to be validated
         if repair_options['hierarchy']:
             hierarchy_check_hips = check_hierarchy(True, standard_hierarchy_chains(armature))
@@ -1586,14 +2009,12 @@ class FixArmature(bpy.types.Operator):
         if repair_options['weights'] or repair_options['hierarchy']:
             Common.repair_armature_binding(armature)
 
-        # Fix shading (check for runtime error because of ci tests)
-        if not source_engine:
-            try:
-                bpy.ops.mmd_tools.set_shadeless_glsl_shading()
-                if not version_2_79_or_older():
-                    set_material_shading()
-            except RuntimeError:
-                pass
+        if _uses_mmd_materials(repair_options['model_type'], meshes):
+            set_material_shading()
+        else:
+            _ensure_neutral_solid_shading()
+        # Do not run the MMD "shadeless" preset here. It writes viewport lighting
+        # and the render engine, and a model repair must not alter either.
 
         Common.reset_context_scenes()
 
@@ -1601,17 +2022,17 @@ class FixArmature(bpy.types.Operator):
 
         if not hierarchy_check_hips['result']:
             self.report({'ERROR'}, hierarchy_check_hips['message'])
-            saved_data.load()
+            _restore_repair_view(saved_data, duplicate_shadows)
             return {'FINISHED'}
 
         if fixed_uv_coords:
-            saved_data.load()
+            _restore_repair_view(saved_data, duplicate_shadows)
             Common.show_error(6.2, [t('FixArmature.error.faultyUV1', uvcoord=str(fixed_uv_coords)),
                                           t('FixArmature.error.faultyUV2'),
                                           t('FixArmature.error.faultyUV3')])
             return {'FINISHED'}
 
-        saved_data.load()
+        _restore_repair_view(saved_data, duplicate_shadows)
 
         self.report({'INFO'}, t('FixArmature.fixedSuccess'))
         return {'FINISHED'}
@@ -1649,31 +2070,102 @@ def check_hierarchy(check_parenting, correct_hierarchy_array):
         for correct_hierarchy in correct_hierarchy_array:  # For each hierachy array
             previous = None
             for index, bone in enumerate(correct_hierarchy):  # For each hierarchy bone item
-                if index > 0:
-                    previous = correct_hierarchy[index - 1]
+                if bone not in armature.data.bones:
+                    # Not every rig contains every bone of the ideal chain (VRM models for example
+                    # go shoulder -> elbow -> wrist without an upper arm bone). Such a bone can
+                    # never be a parent, so validate against the previous bone that really exists
+                    # instead of reporting a problem that the user cannot do anything about.
+                    continue
 
-                if bone in armature.data.bones:
-                    bone = armature.data.bones[bone]
+                bone = armature.data.bones[bone]
 
-                    # If a previous item was found
-                    if previous is not None:
-                        # And there is no parent, then we have a problem mkay
-                        if bone.parent is None:
-                            return {'result': False, 'message': bone.name + t('FixArmature.notParent')}
-                        # Previous needs to be the parent of the current item
-                        if previous != bone.parent.name:
+                # If a previous item was found
+                if previous is not None:
+                    # And there is no parent, then we have a problem mkay
+                    if bone.parent is None:
+                        return {'result': False, 'message': bone.name + t('FixArmature.notParent')}
+                    # Previous needs to be the parent - except when the rig keeps a bone between
+                    # the two (MMD 上半身1). That is a correct, deeper chain, not a broken one.
+                    if previous != bone.parent.name:
+                        walker = bone.parent
+                        steps = 0
+                        while walker is not None and steps < 3 and walker.name != previous:
+                            walker = walker.parent
+                            steps += 1
+                        if walker is None or walker.name != previous:
                             return {'result': False, 'message': bone.name + t('FixArmature.notParentTo1') + previous + t('FixArmature.notParentTo2')}
+
+                previous = bone.name
 
     return {'result': True}
 
 
 def set_material_shading():
-    # Set shading to 3D view
-    for area in bpy.context.screen.areas:  # iterate through areas in current screen
-        if area.type == 'VIEW_3D':
-            for space in area.spaces:  # iterate through spaces in current VIEW_3D area
-                if space.type == 'VIEW_3D':  # check if space is a 3D view
-                    space.shading.type = 'MATERIAL'  # set the viewport shading to rendered
-                    space.shading.studio_light = 'forest.exr'
-                    space.shading.studiolight_rotate_z = 0.0
-                    space.shading.studiolight_background_alpha = 0.0
+    """Switch the 3D views to the "material preview" shading.
+
+    Blender 5.x drops the ``MATERIAL`` entry from ``View3DShading.type`` as soon as the viewport
+    cannot show material previews (Workbench is the render engine, no window at all, ...). Writing
+    that value raises a ``TypeError``, which used to abort the whole repair - so the available
+    values are checked and every write is guarded. This step is cosmetic: it must never break a fix.
+
+    ``RENDERED`` is deliberately *not* used as a fallback: rendered shading shows the scene lights,
+    and a freshly imported model usually sits in an empty scene - the whole character then renders
+    black, which looks exactly like a broken material repair. If material preview is unavailable the
+    current shading is kept.
+    """
+    for shading in _view3d_shading_spaces() or ():
+        Compat.set_view3d_shading_type(shading, 'MATERIAL')
+        # The studio light is deliberately left alone: assigning a new one makes Blender load the
+        # studiolight file, which freezes the UI for a moment right at the end of the repair.
+
+
+def _ensure_neutral_solid_shading(shadings=None):
+    """Show an untextured FBX in neutral white in every Solid viewport."""
+    if shadings is None:
+        shadings = _view3d_shading_spaces() or ()
+    for shading in shadings:
+        if shading.type != 'SOLID':
+            continue
+        shading.light = 'STUDIO'
+        shading.color_type = 'SINGLE'
+        shading.single_color = (0.8, 0.8, 0.8)
+        shading.show_specular_highlight = False
+
+
+def _view3d_shading_spaces():
+    screen = getattr(bpy.context, 'screen', None)
+    if not screen:
+        return
+    for area in screen.areas:
+        if area.type != 'VIEW_3D':
+            continue
+        for space in area.spaces:
+            if space.type == 'VIEW_3D':
+                yield space.shading
+
+
+def _capture_solid_shading():
+    """Remember the user's Solid-view settings so a viewport preset can be undone."""
+    state = []
+    for shading in _view3d_shading_spaces() or ():
+        state.append((
+            shading,
+            getattr(shading, 'color_type', None),
+            getattr(shading, 'light', None),
+            getattr(shading, 'show_object_outline', None),
+            getattr(shading, 'show_backface_culling', None),
+        ))
+    return state
+
+
+def _restore_solid_shading(state):
+    for shading, color_type, light, outline, backface in state or ():
+        for attr, value in (('color_type', color_type), ('light', light),
+                            ('show_object_outline', outline),
+                            ('show_backface_culling', backface)):
+            if value is None:
+                continue
+            try:
+                setattr(shading, attr, value)
+            except (AttributeError, TypeError):
+                pass

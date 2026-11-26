@@ -28,6 +28,7 @@ import math
 import webbrowser
 
 from . import common as Common
+from . import compat as Compat
 from .register import register_wrap
 from .translations import t
 
@@ -76,8 +77,8 @@ def autodetect_passes(self, context, tricount, is_desktop):
                                           or len(set([node.inputs["Roughness"].default_value for node in bsdf_nodes])) > 1)
 
     # Emit: similar to diffuse
-    context.scene.bake_pass_emit = (any([node.inputs["Emission"].is_linked for node in bsdf_nodes])
-                                    or len(set([node.inputs["Emission"].default_value[:] for node in bsdf_nodes])) > 1)
+    context.scene.bake_pass_emit = (any([Compat.principled_input(node, "Emission").is_linked for node in bsdf_nodes])
+                                    or len(set([tuple(Compat.principled_input(node, "Emission").default_value[:3]) for node in bsdf_nodes])) > 1)
 
     # Transparency: similar to diffuse
     context.scene.bake_pass_alpha = is_desktop and (any([node.inputs["Alpha"].is_linked for node in bsdf_nodes])
@@ -183,26 +184,30 @@ class BakeButton(bpy.types.Operator):
                     tree = slot.material.node_tree
                     for node in tree.nodes:
                         if node.type == "BSDF_PRINCIPLED":
-                            dv1 = node.inputs[input1].default_value
-                            dv2 = node.inputs[input2].default_value
-                            node.inputs[input2].default_value = dv1
-                            node.inputs[input1].default_value = dv2
+                            socket1 = Compat.principled_input(node, input1)
+                            socket2 = Compat.principled_input(node, input2)
+                            if socket1 is None or socket2 is None or socket1 == socket2:
+                                continue
+                            dv1 = socket1.default_value
+                            dv2 = socket2.default_value
+                            socket2.default_value = dv1
+                            socket1.default_value = dv2
 
                             alpha_input = None
-                            if node.inputs[input1].is_linked:
-                                alpha_input = node.inputs[input1].links[0].from_socket
-                                tree.links.remove(node.inputs[input1].links[0])
+                            if socket1.is_linked:
+                                alpha_input = socket1.links[0].from_socket
+                                tree.links.remove(socket1.links[0])
 
                             color_input = None
-                            if node.inputs[input2].is_linked:
-                                color_input = node.inputs[input2].links[0].from_socket
-                                tree.links.remove(node.inputs[input2].links[0])
+                            if socket2.is_linked:
+                                color_input = socket2.links[0].from_socket
+                                tree.links.remove(socket2.links[0])
 
                             if color_input:
-                                tree.links.new(node.inputs[input1], color_input)
+                                tree.links.new(socket1, color_input)
 
                             if alpha_input:
-                                tree.links.new(node.inputs[input2], alpha_input)
+                                tree.links.new(socket2, alpha_input)
 
     def set_values(self, objects, input_name, input_value):
         already_set = set()
@@ -217,7 +222,9 @@ class BakeButton(bpy.types.Operator):
                     tree = slot.material.node_tree
                     for node in tree.nodes:
                         if node.type == "BSDF_PRINCIPLED":
-                            node.inputs[input_name].default_value = input_value
+                            socket = Compat.principled_input(node, input_name)
+                            if socket is not None:
+                                socket.default_value = input_value
 
     # "Bake pass" function. Run a single bake to "<bake_name>.png" against all selected objects.
     def bake_pass(self, context, bake_name, bake_type, bake_pass_filter, objects, bake_size, bake_samples, bake_ray_distance, background_color, clear, bake_margin, bake_active=None, bake_multires=False,
@@ -259,8 +266,10 @@ class BakeButton(bpy.types.Operator):
         # For all materials in use, change any value node labeled "bake_<bake_name>" to 1.0, then back to 0.0.
         for obj in objects:
             for slot in obj.material_slots:
-                if slot.material:
-                    for node in obj.active_material.node_tree.nodes:
+                # active_material can be None (mesh without material / empty first slot),
+                # so always work from the slot we are iterating
+                if slot.material and slot.material.node_tree:
+                    for node in slot.material.node_tree.nodes:
                         if node.type == "VALUE" and node.label == "bake_" + bake_name:
                             node.outputs["Value"].default_value = 1
 
@@ -291,14 +300,20 @@ class BakeButton(bpy.types.Operator):
         context.scene.render.bake.use_pass_color = "COLOR" in bake_pass_filter
         context.scene.render.bake.use_pass_diffuse = "DIFFUSE" in bake_pass_filter
         context.scene.render.bake.use_pass_emit = "EMIT" in bake_pass_filter
-        context.scene.render.bake.use_pass_ambient_occlusion = "AO" in bake_pass_filter
-        if bpy.app.version >= (2, 92, 0):
-            context.scene.render.bake.target = "VERTEX_COLORS" if "VERTEX_COLORS" in bake_pass_filter else "IMAGE_TEXTURES"
+        # The Ambient Occlusion pass was removed from the bake settings in Blender 5.0;
+        # AO is still bakeable through bake_type='AO'.
+        if hasattr(context.scene.render.bake, 'use_pass_ambient_occlusion'):
+            context.scene.render.bake.use_pass_ambient_occlusion = "AO" in bake_pass_filter
+        Compat.set_bake_target(context.scene.render.bake, "VERTEX_COLORS" in bake_pass_filter)
         context.scene.cycles.samples = bake_samples
         context.scene.render.bake.use_clear = clear and bake_type == 'NORMAL'
         context.scene.render.bake.use_selected_to_active = (bake_active != None)
         context.scene.render.bake.margin = bake_margin
-        context.scene.render.use_bake_multires = bake_multires
+        # use_bake_multires was renamed to BakeSettings.use_multires in Blender 3.0
+        if hasattr(context.scene.render, 'use_bake_multires'):
+            context.scene.render.use_bake_multires = bake_multires
+        elif hasattr(context.scene.render.bake, 'use_multires'):
+            context.scene.render.bake.use_multires = bake_multires
         context.scene.render.bake.normal_space = normal_space
         bpy.ops.object.bake(type=bake_type,
                             # pass_filter=bake_pass_filter,
@@ -311,8 +326,8 @@ class BakeButton(bpy.types.Operator):
         # For all materials in use, change any value node labeled "bake_<bake_name>" to 1.0, then back to 0.0.
         for obj in objects:
             for slot in obj.material_slots:
-                if slot.material:
-                    for node in obj.active_material.node_tree.nodes:
+                if slot.material and slot.material.node_tree:
+                    for node in slot.material.node_tree.nodes:
                         if node.type == "VALUE" and node.label == "bake_" + bake_name:
                             node.outputs["Value"].default_value = 0
 
@@ -381,7 +396,16 @@ class BakeButton(bpy.types.Operator):
         context.scene.decimation_remove_doubles = context.scene.bake_remove_doubles
         context.scene.decimation_animation_weighting = context.scene.bake_animation_weighting
         context.scene.decimation_animation_weighting_factor = context.scene.bake_animation_weighting_factor
-        self.perform_bake(context)
+
+        # perform_bake() creates a temporary "CATS Scene". If anything goes wrong inside it
+        # the scene must still be removed and the user returned to their own scene, otherwise
+        # every later operator fails with "Object ... cannot be selected because it is not in
+        # View Layer" and the file looks broken.
+        original_scene_name = context.scene.name
+        try:
+            self.perform_bake(context)
+        finally:
+            self.cleanup_bake_scene(original_scene_name)
 
         context.scene.decimation_mode = decimation_mode
         context.scene.max_tris = max_tris
@@ -396,9 +420,38 @@ class BakeButton(bpy.types.Operator):
 
         return {'FINISHED'}
 
+    @staticmethod
+    def cleanup_bake_scene(original_scene_name):
+        """Always end up back on the user's own scene after a bake.
+
+        ``perform_bake`` switches to a temporary "CATS Scene" and normally deletes it at the
+        very end. If the bake raises (or is interrupted) that never happens, which leaves the
+        add-on pointing at a scene that does not contain the user's objects - every following
+        operator then fails with "Object ... is not in View Layer".
+        """
+        original = bpy.data.scenes.get(original_scene_name)
+        if original is not None:
+            for window in getattr(bpy.context.window_manager, 'windows', ()):
+                try:
+                    if window.scene is not original:
+                        window.scene = original
+                except Exception:
+                    pass
+        temp = bpy.data.scenes.get('CATS Scene')
+        if temp is not None and temp is not original:
+            try:
+                bpy.data.scenes.remove(temp)
+            except Exception:
+                pass
+        # removing a scene can leave a stale view layer in bpy.context
+        try:
+            if original is not None and bpy.context.scene is not original:
+                bpy.context.view_layer.update()
+        except Exception:
+            pass
+
     def perform_bake(self, context):
-        print('START BAKE')
-        # TODO: diffuse, emit, alpha, metallic and smoothness all have a very slight difference between sample counts
+        print('START BAKE')        # TODO: diffuse, emit, alpha, metallic and smoothness all have a very slight difference between sample counts
         #       default it to something sane, but maybe add a menu later?
         # Global options
         resolution = context.scene.bake_resolution
@@ -912,8 +965,16 @@ class BakeButton(bpy.types.Operator):
         tree = mat.node_tree
         bsdfnode = next(node for node in tree.nodes if node.type == "BSDF_PRINCIPLED")
         if bsdf_original is not None:
+            # Sockets differ between the Principled BSDF of the imported model and the one
+            # created by this Blender version, so only copy what actually exists in both.
             for bsdfinput in bsdfnode.inputs:
-                bsdfinput.default_value = bsdf_original.inputs[bsdfinput.identifier].default_value
+                source = bsdf_original.inputs.get(bsdfinput.identifier)
+                if source is None or source.type != bsdfinput.type:
+                    continue
+                try:
+                    bsdfinput.default_value = source.default_value
+                except (TypeError, ValueError, AttributeError):
+                    continue
         if pass_normal:
             normaltexnode = tree.nodes.new("ShaderNodeTexImage")
             if use_decimation:
@@ -981,9 +1042,15 @@ class BakeButton(bpy.types.Operator):
         # Always remove existing vertex colors here
         for obj in collection.all_objects:
             if obj.type == "MESH":
-                if obj.data.vertex_colors is not None and len(obj.data.vertex_colors) > 0:
-                    while len(obj.data.vertex_colors) > 0:
-                        context.view_layer.objects.active = obj
+                context.view_layer.objects.active = obj
+                if hasattr(obj.data, 'color_attributes'):
+                    # Blender 3.2+: colour attributes replaced the legacy vertex colour layers
+                    for attribute in [a for a in obj.data.color_attributes
+                                      if a.domain == 'CORNER' and a.data_type in {'BYTE_COLOR', 'FLOAT_COLOR'}]:
+                        obj.data.color_attributes.remove(attribute)
+                elif hasattr(obj.data, 'vertex_colors'):
+                    # Blender < 3.2
+                    while obj.data.vertex_colors and len(obj.data.vertex_colors) > 0:
                         bpy.ops.mesh.vertex_color_remove()
 
         # Update generated material to preview all of our passes
@@ -1057,20 +1124,25 @@ class BakeButton(bpy.types.Operator):
                 alphatexnode = tree.nodes.new("ShaderNodeTexImage")
                 alphatexnode.image = bpy.data.images["SCRIPT_alpha.png"]
                 tree.links.new(bsdfnode.inputs["Alpha"], alphatexnode.outputs["Color"])
-            mat.blend_method = 'CLIP'
+            Compat.set_material_blend_mode(mat, 'CLIP')
         if pass_emit:
             emittexnode = tree.nodes.new("ShaderNodeTexImage")
             emittexnode.image = bpy.data.images["SCRIPT_emission.png"]
             emittexnode.location.x -= 800
             emittexnode.location.y -= 150
-            tree.links.new(bsdfnode.inputs["Emission"], emittexnode.outputs["Color"])
+            tree.links.new(Compat.principled_input(bsdfnode, "Emission"), emittexnode.outputs["Color"])
 
         # Rebake diffuse to vertex colors: Incorperates AO
         if pass_diffuse and diffuse_vertex_colors:
             for obj in collection.all_objects:
                 if obj.type == "MESH":
                     context.view_layer.objects.active = obj
-                    bpy.ops.mesh.vertex_color_add()
+                    if hasattr(obj.data, 'color_attributes'):
+                        # Blender 4.0+: create the "Col" colour attribute directly
+                        if 'Col' not in obj.data.color_attributes:
+                            obj.data.color_attributes.new(name="Col", type='BYTE_COLOR', domain='CORNER')
+                    else:
+                        bpy.ops.mesh.vertex_color_add()
 
             self.swap_links([obj for obj in collection.all_objects if obj.type == "MESH"], "Metallic", "Anisotropic Rotation")
             self.set_values([obj for obj in collection.all_objects if obj.type == "MESH"], "Metallic", 0.0)

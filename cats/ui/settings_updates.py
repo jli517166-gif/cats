@@ -51,4 +51,4 @@ class SettingsPanel(ToolPanel, bpy.types.Panel):
         row.prop(context.scene, 'debug_translations')
         if context.scene.debug_translations:
             row = col.row(align=True)
-            row.operator('cats_settings.test_translations', icon='PLAY')
+            row.operator(Settings.DebugTranslations.bl_idname, icon='PLAY')

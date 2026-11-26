@@ -1,0 +1,71 @@
+"""Resolve one repair profile per rig while preserving explicit user overrides."""
+
+from pathlib import Path
+
+from . import common as Common
+from .axis_joint_names import canonical_axis_joint
+
+
+IMPORT_PROFILE = 'cats_import_profile'
+_FORMATS = {
+    '.pmx': 'MMD', '.pmd': 'MMD', '.vrm': 'VRM',
+    '.fbx': 'FBX_XPS', '.xps': 'FBX_XPS', '.mesh': 'FBX_XPS', '.ascii': 'FBX_XPS',
+    '.qc': 'SOURCE', '.qci': 'SOURCE', '.smd': 'SOURCE',
+    '.vta': 'SOURCE', '.dmx': 'SOURCE',
+}
+
+
+def imported_profile(file_name):
+    """Use the actual importer format so normalized bone names cannot erase provenance."""
+    return _FORMATS.get(Path(file_name).suffix.lower())
+
+
+def vrm_humanoid_assignments(data):
+    """Read existing authored Humanoid roles because native names may be arbitrary."""
+    extension = getattr(data, 'vrm_addon_extension', None)
+    if extension is None:
+        return {}
+    if extension.spec_version == '1.0':
+        slots = extension.vrm1.humanoid.human_bones
+        assignments = {role.value: slot.node.bone_name
+                       for role, slot in slots.human_bone_name_to_human_bone().items()}
+    else:
+        assignments = {slot.bone: slot.node.bone_name for slot in extension.vrm0.humanoid.human_bones}
+    assigned = {role: name for role, name in assignments.items() if role and name in data.bones}
+    return assigned if 'hips' in assigned and 'head' in assigned and assigned['hips'] != assigned['head'] else {}
+
+
+def _has_game_rig_names(names):
+    """Recognize saved game rigs whose import record or original Biped prefix was removed."""
+    main = {'Hips', 'Neck', 'Head', 'Left arm', 'Right arm', 'Left leg', 'Right leg'}
+    if not main.issubset({canonical_axis_joint(name) for name in names}):
+        return False
+    if sum(name.startswith(('Ctr_', 'Skn_')) for name in names) >= 4:
+        return True
+    return {'LeftUpLeg', 'RightUpLeg', 'LeftHandThumb1', 'RightHandThumb1'}.issubset(names)
+
+
+def resolve_profile(requested, armature, meshes):
+    """Match only this rig so a second model cannot activate another format's repair."""
+    if requested != 'AUTO':
+        return requested, 'explicit selection'
+    recorded = armature.get(IMPORT_PROFILE)
+    if recorded in _FORMATS.values():
+        return recorded, 'imported file format'
+    if vrm_humanoid_assignments(armature.data):
+        return 'VRM', 'assigned VRM hips and head'
+    ancestor = armature.parent
+    while ancestor is not None:
+        if getattr(ancestor, 'mmd_type', None) == 'ROOT':
+            return 'MMD', 'MMD root'
+        ancestor = ancestor.parent
+    if any(Common.is_mmd_material(slot.material) for mesh in meshes for slot in mesh.material_slots):
+        return 'MMD', 'bound MMD materials'
+    names = [bone.name for bone in armature.data.bones]
+    if any(name.startswith('ValveBiped') for name in names):
+        return 'SOURCE', 'ValveBiped bones'
+    if sum(Common.biped_bone_name(name) is not None for name in names) >= 8:
+        return 'FBX_XPS', 'Biped skeleton'
+    if meshes and _has_game_rig_names(names):
+        return 'FBX_XPS', 'game humanoid and helper names'
+    return 'GENERIC', 'no format-specific rig metadata'

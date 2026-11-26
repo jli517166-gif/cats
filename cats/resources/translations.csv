@@ -1496,3 +1496,6 @@ ConnectBonesButton.success,Connected all bones!,,,已连接所有骨骼。
 TestButton.label,Testing Stuff,,,测试工具
 TestButton.desc,This is for tests by the devs only,,,仅供维护者测试使用。
 TestButton.success,Test complete!,,,测试完成。
+SettingsPanel.reset,Reset,リセット,초기화,重置
+SettingsPanel.transDebug,Debug Translations,翻訳のデバッグ,번역 디버그,调试翻译
+OneTexPerMatButton.success,Single texture per material applied.,,,已应用单材质纹理。

@@ -124,6 +124,12 @@ class CreateEyesButton(bpy.types.Operator):
         old_eye_left = armature.data.edit_bones.get(context.scene.eye_left)
         old_eye_right = armature.data.edit_bones.get(context.scene.eye_right)
 
+        # EditBone references become invalid as soon as the mode changes, so remember the
+        # plain name strings here and never touch the EditBone objects again afterwards.
+        old_eye_left_name = old_eye_left.name if old_eye_left else context.scene.eye_left
+        old_eye_right_name = old_eye_right.name if old_eye_right else context.scene.eye_right
+        head_name = head.name if head else context.scene.head
+
         # Check for errors
         if not context.scene.disable_eye_blinking and (context.scene.wink_left == ""
                                                        or context.scene.wink_right == ""
@@ -195,6 +201,8 @@ class CreateEyesButton(bpy.types.Operator):
         # Create the new eye bones
         new_left_eye = bpy.context.object.data.edit_bones.new('LeftEye')
         new_right_eye = bpy.context.object.data.edit_bones.new('RightEye')
+        new_left_eye_name = new_left_eye.name
+        new_right_eye_name = new_right_eye.name
 
         # Parent them correctly
         new_left_eye.parent = bpy.context.object.data.edit_bones[context.scene.head]
@@ -213,8 +221,8 @@ class CreateEyesButton(bpy.types.Operator):
 
         # Copy the existing eye vertex group to the new one if eye movement is activated
         if not context.scene.disable_eye_movement:
-            self.copy_vertex_group(old_eye_left.name, 'LeftEye')
-            self.copy_vertex_group(old_eye_right.name, 'RightEye')
+            self.copy_vertex_group(old_eye_left_name, 'LeftEye')
+            self.copy_vertex_group(old_eye_right_name, 'RightEye')
         else:
             # Remove the vertex groups if no blink is enabled
             bones = ['LeftEye', 'RightEye']
@@ -248,9 +256,9 @@ class CreateEyesButton(bpy.types.Operator):
         Common.sort_shape_keys(mesh_name)
 
         # Reset the scenes in case they were changed
-        context.scene.head = head.name
-        context.scene.eye_left = old_eye_left.name
-        context.scene.eye_right = old_eye_right.name
+        context.scene.head = head_name
+        context.scene.eye_left = old_eye_left_name
+        context.scene.eye_right = old_eye_right_name
         context.scene.wink_left = shapes[0]
         context.scene.wink_right = shapes[1]
         context.scene.lowerlid_left = shapes[2]
@@ -264,7 +272,7 @@ class CreateEyesButton(bpy.types.Operator):
         Common.fix_armature_names()
 
         # Check for correct bone hierarchy
-        is_correct = Armature.check_hierarchy(True, [['Hips', 'Spine', 'Chest','UpperChest', 'Neck', 'Head']])
+        is_correct = Armature.check_hierarchy(True, [Armature.standard_hierarchy_chains(armature)[0]])
 
         if context.scene.disable_eye_movement:
             # print('Repair with mouth.')
@@ -272,7 +280,7 @@ class CreateEyesButton(bpy.types.Operator):
             # repair_shapekeys_mouth(mesh_name, context.scene.wink_left)  # TODO
         else:
             # print('Repair normal "' + new_right_eye.name + '".')
-            repair_shapekeys(mesh_name, new_right_eye.name)
+            repair_shapekeys(mesh_name, new_right_eye_name)
 
         # deleted = []
         # # deleted = checkshapekeys()
@@ -631,12 +639,27 @@ class StopTestingButton(bpy.types.Operator):
 
 
 # This gets called by the eye testing sliders
+_setting_rotation = False
+
+
 def set_rotation(self, context):
-    global eye_left, eye_right
+    global eye_left, eye_right, _setting_rotation
+
+    # StopTestingButton.execute() resets the rotation sliders, which fires this update
+    # callback again. Guard against that re-entrancy, otherwise it recurses forever.
+    if _setting_rotation:
+        return None
 
     if not eye_left or not eye_right or not eye_left_rot or not eye_right_rot:
-        StopTestingButton.execute(self, context)
-        self.report({'ERROR'}, t('StopTestingButton.error.tryAgain'))
+        _setting_rotation = True
+        try:
+            StopTestingButton.execute(self, context)
+        finally:
+            _setting_rotation = False
+        try:
+            self.report({'ERROR'}, t('StopTestingButton.error.tryAgain'))
+        except (AttributeError, TypeError):
+            pass
         return None
 
     eye_left.rotation_mode = 'XYZ'
@@ -662,7 +685,8 @@ def stop_testing(self, context):
         context.scene.eye_rotation_y = 0
 
         if armature:
-            for pb in armature.data.bones:
+            # Bone selection / hiding lives on PoseBone since Blender 2.80
+            for pb in armature.pose.bones:
                 pb.hide = False
                 pb.select = True
             if bpy.ops.pose.rot_clear.poll():
@@ -671,7 +695,7 @@ def stop_testing(self, context):
                 bpy.ops.pose.scale_clear()
             if bpy.ops.pose.transforms_clear.poll():
                 bpy.ops.pose.transforms_clear()
-            for pb in armature.data.bones:
+            for pb in armature.pose.bones:
                 pb.select = False
 
         armature = Common.set_default_stage()

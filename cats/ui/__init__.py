@@ -1,4 +1,4 @@
-﻿if "bpy" not in locals():
+if "bpy" not in locals():
     # print('STARTUP UI!!')
     import bpy
     from . import main
