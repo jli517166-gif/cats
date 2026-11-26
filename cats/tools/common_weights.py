@@ -386,7 +386,9 @@ def removeZeroVerts(obj, thres=0):
             obj.vertex_groups[g.group].remove([v.index])
 
 
-def delete_zero_weight(armature_name=None, ignore='', preserve_ik=True, preserve_fk=True, preserve_constraints=True):
+def delete_zero_weight(armature_name=None, ignore='', preserve_ik=True, preserve_fk=True, preserve_constraints=True,
+                       protected_names=()):
+    """An unweighted bone can still be required by retained physics or another caller."""
     if not armature_name:
         armature_name = bpy.context.scene.armature
 
@@ -398,7 +400,7 @@ def delete_zero_weight(armature_name=None, ignore='', preserve_ik=True, preserve
         preserve_ik=preserve_ik,
         preserve_fk=preserve_fk,
         preserve_constraints=preserve_constraints
-    )
+    ) | set(protected_names)
     bone_names_to_work_on = set([bone.name for bone in armature.data.edit_bones])
 
     bone_name_to_edit_bone = dict()

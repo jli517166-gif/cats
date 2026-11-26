@@ -118,6 +118,10 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
             row.scale_y = 1.1
             row.prop(context.scene, 'armature', icon='ARMATURE_DATA')
 
+        armature_obj = Common.get_armature()
+        if armature_obj and hasattr(armature_obj.data, 'vrm_addon_extension'):
+            col.operator(Importer.ConfigureVRMHumanoid.bl_idname, icon='ARMATURE_DATA')
+
         col.separator()
         col.separator()
 
@@ -134,7 +138,6 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         col.separator()
         col.separator()
 
-        armature_obj = Common.get_armature()
         if not armature_obj or armature_obj.mode != 'POSE':
             split = col.row(align=True)
             row = split.row(align=True)

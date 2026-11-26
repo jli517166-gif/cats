@@ -40,6 +40,7 @@ from . import settings as Settings
 from . import fbx_patch as Fbx_patch
 from .fbx_materials import fbx_materials
 from . import humanoid_export
+from . import vrm_setup
 from .fbx_humanoid_order import prioritize_limb_children
 from .common import version_2_79_or_older
 from .register import register_wrap
@@ -555,6 +556,43 @@ class ImportFBX(bpy.types.Operator):
         except (TypeError, ValueError):
             bpy.ops.import_scene.fbx('INVOKE_DEFAULT')
 
+        return {'FINISHED'}
+
+
+@register_wrap
+class ConfigureVRMHumanoid(bpy.types.Operator):
+    """Keep authored VRM mappings and fill verified gaps before the native exporter runs."""
+
+    bl_idname = 'cats_importer.configure_vrm_humanoid'
+    bl_label = t('ConfigureVRMHumanoid.label')
+    bl_description = t('ConfigureVRMHumanoid.desc')
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        """Wait for Object Mode so existing rig editing and selection are undisturbed."""
+        armature = Common.get_armature()
+        return armature is not None and armature.mode == 'OBJECT'
+
+    def execute(self, context):
+        """Use native auto assignment for blank rigs and keep established mappings."""
+        armature = Common.get_armature()
+        extension = getattr(armature.data, 'vrm_addon_extension', None)
+        if extension is None:
+            self.report({'WARNING'}, t('ConfigureVRMHumanoid.missing_addon'))
+            return {'CANCELLED'}
+        nodes = model_profile.vrm_humanoid_nodes(armature.data)
+        if not any(node.bone_name for node in nodes.values()):
+            assign = (bpy.ops.vrm.assign_vrm1_humanoid_human_bones_automatically
+                      if extension.spec_version == '1.0' else
+                      bpy.ops.vrm.assign_vrm0_humanoid_human_bones_automatically)
+            result = assign(armature_object_name=armature.name)
+            if result != {'FINISHED'}:
+                return result
+        mandatory = vrm_setup.fill_missing_required_joints(armature)
+        fingers = vrm_setup.fill_missing_finger_roots(armature)
+        assigned = len(model_profile.vrm_humanoid_assignments(armature.data))
+        self.report({'INFO'}, t('ConfigureVRMHumanoid.result') % (assigned, mandatory, fingers))
         return {'FINISHED'}
 
 

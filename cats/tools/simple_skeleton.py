@@ -16,6 +16,7 @@ from . import compat as Compat
 from . import armature_bones as Bones
 from .axis_joint_names import canonical_axis_joint
 from .model_profile import vrm_humanoid_assignments
+from .mmd_physics import bound_bones, model_physics
 
 
 _ACCESSORY = re.compile(r'hair|skirt|cloth|cape|tail|ribbon|dress|coat|sleeve|shoe|lace|band|'
@@ -127,8 +128,8 @@ def _keep_parallel_helpers(bones, keep):
     return parallel
 
 
-def _merge_mesh_weights(mesh, targets):
-    """Scan vertices once, irrespective of how many helper groups are removed."""
+def _merge_mesh_weights(mesh, targets, deform_names):
+    """Preserve relative skin contributions when a merged group exceeds Blender's limit."""
     groups = {group.name: group for group in mesh.vertex_groups}
     source_to_target = {}
     source_names = []
@@ -148,7 +149,10 @@ def _merge_mesh_weights(mesh, targets):
         return 0
 
     destination_indices = set(destination_groups)
+    writable_groups = {group.index: group for group in groups.values() if group.name in deform_names}
+    writable_groups.update(destination_groups)
     updates = defaultdict(list)
+    scaled_vertices = 0
     for vertex in mesh.data.vertices:
         additions = defaultdict(float)
         existing = {}
@@ -158,12 +162,24 @@ def _merge_mesh_weights(mesh, targets):
                 additions[target_index] += assignment.weight
             elif assignment.group in destination_indices:
                 existing[assignment.group] = assignment.weight
-        for target_index, amount in additions.items():
-            updates[target_index].append(
-                (vertex.index, min(1.0, existing.get(target_index, 0.0) + amount)))
+        if not additions:
+            continue
+        merged = {index: existing.get(index, 0.0) + amount for index, amount in additions.items()}
+        largest = max(merged.values())
+        if largest > 1.0:
+            # Blender's skinning normalizes the participating weights. Scaling
+            # every surviving influence equally retains that ratio. Non-skin
+            # groups may be masks and must keep their original values.
+            retained = {item.group: item.weight for item in vertex.groups
+                        if item.group in writable_groups and item.group not in source_to_target}
+            retained.update(merged)
+            merged = {index: weight / largest for index, weight in retained.items()}
+            scaled_vertices += 1
+        for target_index, weight in merged.items():
+            updates[target_index].append((vertex.index, weight))
 
     for target_index, assignments in updates.items():
-        group = destination_groups[target_index]
+        group = writable_groups[target_index]
         full_weight = [index for index, weight in assignments if weight == 1.0]
         if full_weight:
             group.add(full_weight, 1.0, 'REPLACE')
@@ -173,6 +189,7 @@ def _merge_mesh_weights(mesh, targets):
     for name in source_names:
         mesh.vertex_groups.remove(mesh.vertex_groups[name])
     mesh.data.update()
+    print('SIMPLE proportionally scaled %d overflow vertex weight set(s) on %s.' % (scaled_vertices, mesh.name))
     return len(source_names)
 
 
@@ -198,6 +215,11 @@ def simplify_skeleton(armature):
             removed_constraints += 1
     bones = tuple(armature.data.bones)
     keep = _referenced_bones(armature)
+    bodies, _ = model_physics(armature)
+    physics_bones = bound_bones(armature, bodies)
+    keep.update(physics_bones)
+    if physics_bones:
+        print('SIMPLE protected %d MMD rigid body attachment bone(s).' % len(physics_bones))
     assigned = set(vrm_humanoid_assignments(armature.data).values())
     keep.update(name for name in assigned if not _CONTROL.search(name))
     print('SIMPLE protected %d authored VRM humanoid bone(s).' % len(keep.intersection(assigned)))
@@ -230,12 +252,13 @@ def simplify_skeleton(armature):
         return 0, 0
 
     meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
+    deform_names = {bone.name for bone in bones if bone.use_deform}
     manager = bpy.context.window_manager
     manager.progress_begin(0, len(meshes) + 1)
     merged = 0
     try:
         for index, mesh in enumerate(meshes):
-            merged += _merge_mesh_weights(mesh, targets)
+            merged += _merge_mesh_weights(mesh, targets, deform_names)
             manager.progress_update(index + 1)
     finally:
         manager.progress_end()

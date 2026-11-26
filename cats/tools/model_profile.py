@@ -20,18 +20,21 @@ def imported_profile(file_name):
     return _FORMATS.get(Path(file_name).suffix.lower())
 
 
-def vrm_humanoid_assignments(data):
-    """Read existing authored Humanoid roles because native names may be arbitrary."""
+def vrm_humanoid_nodes(data):
+    """Use the add-on's node references for both VRM versions instead of renaming bones."""
     extension = getattr(data, 'vrm_addon_extension', None)
     if extension is None:
         return {}
     if extension.spec_version == '1.0':
         slots = extension.vrm1.humanoid.human_bones
-        assignments = {role.value: slot.node.bone_name
-                       for role, slot in slots.human_bone_name_to_human_bone().items()}
-    else:
-        assignments = {slot.bone: slot.node.bone_name for slot in extension.vrm0.humanoid.human_bones}
-    assigned = {role: name for role, name in assignments.items() if role and name in data.bones}
+        return {role.value: slot.node for role, slot in slots.human_bone_name_to_human_bone().items()}
+    return {slot.bone: slot.node for slot in extension.vrm0.humanoid.human_bones}
+
+
+def vrm_humanoid_assignments(data):
+    """Read existing authored Humanoid roles because native names may be arbitrary."""
+    assigned = {role: node.bone_name for role, node in vrm_humanoid_nodes(data).items()
+                if role and node.bone_name in data.bones}
     return assigned if 'hips' in assigned and 'head' in assigned and assigned['hips'] != assigned['head'] else {}
 
 

@@ -27,6 +27,7 @@
 # Edits by: GiveMeAllYourCats, Hotox
 
 import bpy
+from . import mmd_physics
 import copy
 import math
 import platform
@@ -727,6 +728,12 @@ class FixArmature(bpy.types.Operator):
             return result
         protection_kwargs = _repair_protection_kwargs(repair_options)
         wm = bpy.context.window_manager
+        bodies, joints = mmd_physics.model_physics(armature)
+        if repair_options['clean_objects'] and repair_options['remove_rigidbodies_joints']:
+            mmd_physics.remove_physics(bodies, joints)
+            bodies, joints = (), ()
+        elif bodies or joints:
+            print('Retained %d MMD rigid body object(s) and %d joint object(s).' % (len(bodies), len(joints)))
         armature = Common.set_default_stage()
 
         # Remember the hierarchy as it is now: deleted helper bones (the MMD "D"/dummy twins) take
@@ -908,20 +915,6 @@ class FixArmature(bpy.types.Operator):
             except TypeError:
                 print('Color Management View Transform "Standard" not found!')
 
-        # Remove Rigidbodies and joints
-        if repair_options['clean_objects'] and repair_options['remove_rigidbodies_joints']:
-            to_delete = []
-            for child in Common.get_top_parent(armature).children:
-                if 'rigidbodies' in child.name or 'joints' in child.name and child.name not in to_delete:
-                    to_delete.append(child.name)
-                    continue
-                for child2 in child.children:
-                    if 'rigidbodies' in child2.name or 'joints' in child2.name and child2.name not in to_delete:
-                        to_delete.append(child2.name)
-                        continue
-            for obj_name in to_delete:
-                Common.delete_hierarchy(Common.get_objects()[obj_name])
-
         # Remove objects from different layers and things that are not meshes
         get_current_layers = []
         if hasattr(bpy.context.scene, 'layers'):
@@ -978,7 +971,8 @@ class FixArmature(bpy.types.Operator):
 
         # Remove empty mmd object and unused objects
         if repair_options['clean_objects']:
-            Common.remove_empty()
+            if not (bodies or joints):
+                Common.remove_empty()
             Common.remove_unused_objects()
 
         # Fix VRM meshes being outside of the armature
@@ -1451,6 +1445,7 @@ class FixArmature(bpy.types.Operator):
 
         protected_control_bones = Common.get_ik_fk_control_bone_names(armature, **protection_kwargs)
         protected_control_parents = Common.snapshot_bone_parenting(armature, protected_control_bones)
+        protected_control_bones.update(mmd_physics.bound_bones(armature, bodies))
 
         # Disconnect before reparenting so Blender cannot snap heads to old tails.
         # The original roll is part of the rig's local rotation frame.
@@ -1962,7 +1957,7 @@ class FixArmature(bpy.types.Operator):
             Common.remove_unused_vertex_groups()
 
             # Zero weight bones should be deleted
-            Common.delete_zero_weight(**protection_kwargs)
+            Common.delete_zero_weight(protected_names=mmd_physics.bound_bones(armature, bodies), **protection_kwargs)
             Common.restore_bone_parenting(armature, protected_control_parents)
 
         if repair_options['weights'] or repair_options['hierarchy']:

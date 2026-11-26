@@ -328,25 +328,6 @@ def set_default_stage():
     :return: the armature
     """
 
-    # Remove rigidbody collections, as they cause issues if they are not in the view_layer
-    if not version_2_79_or_older() and bpy.context.scene.remove_rigidbodies_joints:
-        # MMD models can carry thousands of rigid body / joint objects (this file had ~9200).
-        # They are removed in bulk and the view layer is refreshed once at the end - deleting
-        # them one by one with a depsgraph update each time took hours.
-        for collection in list(bpy.data.collections):
-            if 'rigidbody' not in collection.name.lower():
-                continue
-            objects = bpy.data.objects
-            for obj in list(collection.objects):
-                existing = objects.get(obj.name)
-                if existing is not None:
-                    objects.remove(existing, do_unlink=True)
-            try:
-                bpy.data.collections.remove(collection)
-            except (RuntimeError, ReferenceError):
-                pass
-        refresh_view_layer()
-
     unhide_all()
     unselect_all()
 
