@@ -27,7 +27,7 @@
 # Edits by: GiveMeAllYourCats, Hotox
 
 import bpy
-from . import mmd_physics
+from . import mmd_physics, vrm_setup
 import copy
 import math
 import platform
@@ -302,6 +302,7 @@ def _scene_bool(scene, name, default=True):
 
 
 def _repair_options_from_scene(scene):
+    """Resolve each preset centrally so changing modes cannot leak stale scene switches."""
     scope = getattr(scene, 'repair_model_scope', 'SAFE')
     model_type = getattr(scene, 'repair_model_type', 'AUTO')
 
@@ -341,6 +342,16 @@ def _repair_options_from_scene(scene):
         # control graph and would erase the distinction between main and helper bones.
         options.update({'join_meshes': False, 'connect_bones': False,
                         'remove_zero_weight': False, 'remove_rigidbodies_joints': False})
+    elif scope in {'VRCHAT', 'VRM', 'ANIMATION'}:
+        # The target workflows keep the source rig and morph layout. Unity
+        # rest-skeleton changes belong to the FBX export copy.
+        options.update(dict.fromkeys((
+            'rename_bones', 'weights', 'hierarchy', 'shapekeys', 'transforms',
+            'clean_objects', 'model_specific', 'join_meshes', 'connect_bones',
+            'remove_zero_weight', 'remove_rigidbodies_joints',
+        ), False))
+        if scope == 'ANIMATION':
+            options.update(uvs=False, materials=False)
     elif scope == 'ARMATURE':
         options.update({
             'shapekeys': False,
@@ -425,9 +436,10 @@ def _repair_options_from_scene(scene):
     options['preserve_ik'] = _scene_bool(scene, 'repair_preserve_ik', False)
     options['preserve_fk'] = _scene_bool(scene, 'repair_preserve_fk', False)
     options['preserve_constraints'] = _scene_bool(scene, 'repair_preserve_constraints', False)
-    # SIMPLE changes weights only. The other scopes can opt in to geometry edits.
+    # Dedicated target workflows keep mesh topology stable for exports and actions.
     for name in ('separate_mmd_overlays', 'remove_duplicate_shadows', 'apply_geometry_modifiers'):
-        options[name] = scope != 'SIMPLE' and _scene_bool(scene, 'repair_' + name, False)
+        options[name] = (scope not in {'SIMPLE', 'VRCHAT', 'VRM', 'ANIMATION'}
+                         and _scene_bool(scene, 'repair_' + name, False))
 
     if scope == 'SIMPLE':
         # This preset deliberately bakes away the imported control rig. The
@@ -437,7 +449,7 @@ def _repair_options_from_scene(scene):
         options['preserve_constraints'] = False
     options['simple_join_meshes'] = scope == 'SIMPLE' and _scene_bool(scene, 'repair_simple_join_meshes', False)
 
-    if scope == 'SAFE':
+    if scope in {'SAFE', 'VRCHAT', 'VRM', 'ANIMATION'}:
         # "Safe Rig Repair" promises to keep the IK/FK setup usable, so it always keeps the
         # constraints no matter what the individual switches say.
         options['preserve_ik'] = True
@@ -626,7 +638,7 @@ def _repair_materials_and_binding(context, options, saved_data, verify_controls=
                         loop.uv.y = 0.0
         # Keep original object parenting and modifier order. Add an Armature
         # modifier only when a parented mesh is otherwise unable to deform.
-        if mesh.parent == armature and not any(
+        if options['scope'] not in {'VRCHAT', 'VRM'} and mesh.parent == armature and not any(
                 mod.type == 'ARMATURE' and mod.object == armature for mod in mesh.modifiers):
             modifier = mesh.modifiers.new('Armature', 'ARMATURE')
             modifier.object = armature
@@ -646,6 +658,66 @@ def _repair_materials_and_binding(context, options, saved_data, verify_controls=
     else:
         _ensure_neutral_solid_shading()
     _restore_repair_view(saved_data, duplicate_shadows)
+    return {'FINISHED'}
+
+
+def _restore_animation_bindings(armature, meshes):
+    """Restore only provable missing skin bindings because actions depend on rig and mesh state."""
+    deform_names = {bone.name for bone in armature.data.bones if bone.use_deform}
+    restored = 0
+    for mesh in meshes:
+        if mesh.parent != armature or mesh.parent_type != 'OBJECT':
+            continue
+        if any(modifier.type == 'ARMATURE' for modifier in mesh.modifiers):
+            continue
+        if not deform_names.intersection(Common.get_used_vertex_group_names(mesh)):
+            continue
+        modifier = mesh.modifiers.new('Armature', 'ARMATURE')
+        modifier.object = armature
+        restored += 1
+    print('Restored %d missing armature binding(s) across %d mesh(es).' % (restored, len(meshes)))
+    return restored
+
+
+def _repair_target_mode(operator, context, armature, meshes, options, saved_data, locked_axes):
+    """Keep target-specific work out of the generic path that rewrites control bones and weights."""
+    scope = options['scope']
+    if armature.mode == 'EDIT' or (scope == 'VRM' and armature.mode != 'OBJECT'):
+        operator.report({'WARNING'}, t('FixArmature.target.object_mode'))
+        return {'CANCELLED'}
+    if scope == 'ANIMATION':
+        restored = _restore_animation_bindings(armature, meshes)
+        operator.report({'INFO'}, t('FixArmature.animation.result') % restored)
+        return {'FINISHED'}
+    if not meshes:
+        operator.report({'WARNING'}, t('FixArmature.error.noMesh'))
+        return {'CANCELLED'}
+    if scope == 'VRM':
+        if not hasattr(armature.data, 'vrm_addon_extension'):
+            operator.report({'WARNING'}, t('ConfigureVRMHumanoid.missing_addon'))
+            return {'CANCELLED'}
+        status, counts = vrm_setup.configure_humanoid(armature)
+        if status != {'FINISHED'}:
+            return status
+        assigned, required, fingers = counts
+        print('Configured %d VRM bone mapping(s), restored %d required joint(s) and %d finger root(s).'
+              % (assigned, required, fingers))
+
+    _restore_animation_bindings(armature, meshes)
+    result = _repair_materials_and_binding(context, options, saved_data)
+    if result != {'FINISHED'}:
+        return result
+    _finish_repair_axes(armature, options, locked_axes, automatic_only=True)
+    if scope == 'VRM':
+        errors = vrm_setup.humanoid_errors(armature)
+        for message in errors:
+            print('VRM Humanoid: ' + message)
+        if errors:
+            operator.report({'WARNING'}, t('FixArmature.vrm.incomplete') % (assigned, len(errors)))
+        else:
+            operator.report({'INFO'}, t('FixArmature.vrm.result') % assigned)
+    else:
+        operator.report({'INFO'}, t('FixArmature.vrchat.result') % len(meshes))
     return {'FINISHED'}
 
 
@@ -690,6 +762,9 @@ class FixArmature(bpy.types.Operator):
         repair_options['model_type'], evidence = model_profile.resolve_profile(requested, armature, model_meshes)
         print('Model profile: %s -> %s (%s).' % (requested, repair_options['model_type'], evidence))
         locked_axes = repair_options['model_type'] == 'FBX_XPS' and bone_axis_repair.has_authored_pose(armature)
+        if repair_options['scope'] in {'VRCHAT', 'VRM', 'ANIMATION'}:
+            return _repair_target_mode(
+                self, context, armature, model_meshes, repair_options, saved_data, locked_axes)
         is_vrm = repair_options['model_type'] == 'VRM'
         loose_vrm_meshes = [
             mesh for mesh in Common.get_meshes_objects(mode=2, check=False)

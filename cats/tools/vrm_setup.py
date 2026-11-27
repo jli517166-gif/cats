@@ -1,7 +1,34 @@
-"""Repair incomplete VRM finger mappings without editing the source rig."""
+"""Configure VRM Humanoid mappings without editing the source rig."""
+
+import bpy
 
 from .axis_joint_names import canonical_axis_joint
-from .model_profile import vrm_humanoid_nodes
+from .model_profile import vrm_humanoid_assignments, vrm_humanoid_nodes
+
+
+def configure_humanoid(armature):
+    """Use the native mapper for a blank rig and keep valid authored mappings."""
+    extension = armature.data.vrm_addon_extension
+    nodes = vrm_humanoid_nodes(armature.data)
+    if not any(node.bone_name for node in nodes.values()):
+        assign = (bpy.ops.vrm.assign_vrm1_humanoid_human_bones_automatically
+                  if extension.spec_version == '1.0' else
+                  bpy.ops.vrm.assign_vrm0_humanoid_human_bones_automatically)
+        result = assign(armature_object_name=armature.name)
+        if result != {'FINISHED'}:
+            return result, (0, 0, 0)
+    mandatory = fill_missing_required_joints(armature)
+    fingers = fill_missing_finger_roots(armature)
+    assigned = len(vrm_humanoid_assignments(armature.data))
+    return {'FINISHED'}, (assigned, mandatory, fingers)
+
+
+def humanoid_errors(armature):
+    """Use the active VRM specification's validator to report unresolved mappings."""
+    extension = armature.data.vrm_addon_extension
+    if extension.spec_version == '1.0':
+        return extension.vrm1.humanoid.human_bones.error_messages()
+    return extension.vrm0.humanoid.error_messages()
 
 
 def fill_missing_required_joints(armature):

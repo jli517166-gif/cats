@@ -284,8 +284,8 @@ def _frame_with_y(bone, axis):
     return Matrix((x_axis, axis, x_axis.cross(axis))).transposed()
 
 
-def _vrchat_leg_frames(rig, assigned):
-    """Plan a rest-only correction when real hip and knee geometry predict an SDK pass."""
+def _vrchat_leg_frames(rig, assigned, *, allow_anatomical_alignment=False):
+    """Align static export frames to verified hips and knees within the source geometry."""
     roles = ('hips', 'spine', 'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg')
     hips, spine, left, right, left_knee, right_knee = (rig.data.bones.get(assigned.get(role, '')) for role in roles)
     if not all((hips, spine, left, right, left_knee, right_knee)):
@@ -304,10 +304,17 @@ def _vrchat_leg_frames(rig, assigned):
     if min(scale) < 1e-6 or max(scale) > min(scale) * 1.001 or world.to_3x3().determinant() <= 0:
         return {}
     armature_up = world.to_quaternion().inverted() @ Vector((0, 0, 1))
-    if (spine.head_local - hips.head_local).dot(armature_up) <= 1e-5:
-        return {}
+    spine_rise = (spine.head_local - hips.head_local).dot(armature_up)
+    if spine_rise <= 1e-5:
+        # A pelvis pivot can sit slightly above the first spine pivot.
+        # A directly connected chest corroborates the upward torso in that case.
+        chest = rig.data.bones.get(assigned.get('chest', ''))
+        if (not allow_anatomical_alignment or chest is None or chest.parent != spine
+                or (chest.head_local - hips.head_local).dot(armature_up) <= max(1e-5, -spine_rise)):
+            return {}
     shafts = [knee.head_local - thigh.head_local for thigh, knee in ((left, left_knee), (right, right_knee))]
-    if any(axis.length_squared < 1e-10 or axis.normalized().dot(armature_up) > -cos(radians(12))
+    geometry_limit = -cos(radians(12))
+    if any(axis.length_squared < 1e-10 or axis.normalized().dot(armature_up) > geometry_limit
            for axis in shafts):
         return {}
 
@@ -315,17 +322,23 @@ def _vrchat_leg_frames(rig, assigned):
     frames = [bone.matrix_local.to_3x3().normalized() for bone in (hips, *legs)]
     target_cos = cos(radians(175))
     source_up = frames[0].transposed() @ armature_up
-    if max(armature_up.dot(frame @ source_up) for frame in frames[1:]) <= target_cos:
+    source_alignment = [armature_up.dot(frame @ source_up) for frame in frames[1:]]
+    if max(source_alignment) <= target_cos:
         return {}
     corrected = {hips.name: armature_up}
     pelvis_frame = _frame_with_y(hips, armature_up)
     corrected_up = pelvis_frame.transposed() @ armature_up
-    for thigh, shaft, frame in zip(legs, shafts, frames[1:]):
+    for thigh, shaft, frame, original_alignment in zip(legs, shafts, frames[1:], source_alignment):
         axis = shaft.normalized()
         if frame.col[1].dot(axis) < cos(radians(30)):
             frame = _frame_with_y(thigh, axis)
             corrected[thigh.name] = axis
-        if armature_up.dot(frame @ corrected_up) > target_cos:
+        corrected_alignment = armature_up.dot(frame @ corrected_up)
+        # The dedicated VRChat path can fix a reversed source frame even
+        # when the anatomical knee direction is just outside the SDK target.
+        if corrected_alignment > target_cos and (
+                not allow_anatomical_alignment or corrected_alignment > geometry_limit
+                or corrected_alignment >= original_alignment):
             return {}
     animated_attachments = sum(obj.parent_type == 'BONE' and obj.parent_bone in corrected
                                and bool(obj.animation_data or obj.constraints) for obj in rig.children)
@@ -399,7 +412,7 @@ def write_chest_mapping(filepath, objects):
 
 
 @contextmanager
-def export_scene(context, objects, enabled):
+def export_scene(context, objects, enabled, *, dedicated_vrchat=False):
     """Limit normalization to rest-skeleton exports and dispose of temporary Blender data."""
     objects = tuple(objects)
     plans = {}
@@ -439,7 +452,8 @@ def export_scene(context, objects, enabled):
                     _rename_export_bones(clone, tuple(clones[mesh] for mesh in meshes), names)
                     _connect_humanoid_chains(clone, view_layer)
                     leg_frames = _vrchat_leg_frames(
-                        clone, {name[0].lower() + name[1:]: name for name in names.values()})
+                        clone, {name[0].lower() + name[1:]: name for name in names.values()},
+                        allow_anatomical_alignment=dedicated_vrchat)
                 if pelvis:
                     _align_export_pelvis(clone, view_layer, pelvis)
                 if joints:

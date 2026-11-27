@@ -581,19 +581,10 @@ class ConfigureVRMHumanoid(bpy.types.Operator):
         if extension is None:
             self.report({'WARNING'}, t('ConfigureVRMHumanoid.missing_addon'))
             return {'CANCELLED'}
-        nodes = model_profile.vrm_humanoid_nodes(armature.data)
-        if not any(node.bone_name for node in nodes.values()):
-            assign = (bpy.ops.vrm.assign_vrm1_humanoid_human_bones_automatically
-                      if extension.spec_version == '1.0' else
-                      bpy.ops.vrm.assign_vrm0_humanoid_human_bones_automatically)
-            result = assign(armature_object_name=armature.name)
-            if result != {'FINISHED'}:
-                return result
-        mandatory = vrm_setup.fill_missing_required_joints(armature)
-        fingers = vrm_setup.fill_missing_finger_roots(armature)
-        assigned = len(model_profile.vrm_humanoid_assignments(armature.data))
-        self.report({'INFO'}, t('ConfigureVRMHumanoid.result') % (assigned, mandatory, fingers))
-        return {'FINISHED'}
+        result, counts = vrm_setup.configure_humanoid(armature)
+        if result == {'FINISHED'}:
+            self.report({'INFO'}, t('ConfigureVRMHumanoid.result') % counts)
+        return result
 
 
 @register_wrap
@@ -861,6 +852,17 @@ max_meshes_light = 2
 max_meshes_hard = 8
 
 
+def _vrchat_avatar_objects(context, armature_name):
+    """Limit the VRChat path to one posed rig's visible meshes in a multi-avatar scene."""
+    rig = context.view_layer.objects.get(armature_name)
+    if rig is None or rig.type != 'ARMATURE':
+        return ()
+    meshes = Common.get_meshes_objects(armature_name=rig.name, check=False)
+    return (rig, *(mesh for mesh in meshes
+                   if context.view_layer.objects.get(mesh.name) == mesh and mesh.visible_get()
+                   and getattr(mesh, 'mmd_type', None) != 'RIGID_BODY'))
+
+
 @register_wrap
 class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
     bl_idname = 'cats_importer.export_model'
@@ -880,9 +882,13 @@ class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
     embed_textures = bpy.props.BoolProperty(name='Embed Textures', default=False)
     unity_humanoid = bpy.props.BoolProperty(
         name=t('ExportModel.unity_humanoid.label'), description=t('ExportModel.unity_humanoid.desc'), default=False)
+    vrchat_armature = bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
         """Expose common export choices without requiring a second FBX file dialog."""
+        if self.vrchat_armature:
+            self.layout.prop(self, 'embed_textures')
+            return
         for name in ('use_selection', 'use_visible', 'bake_anim', 'embed_textures'):
             self.layout.prop(self, name)
         row = self.layout.row()
@@ -898,10 +904,16 @@ class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
 
     def _run_export(self, context, *, choose_path):
         """Keep file selection separate from export even when Blender remembers a path."""
-        meshes = Common.get_meshes_objects(check=False)
+        target_objects = ()
+        if self.vrchat_armature:
+            target_objects = _vrchat_avatar_objects(context, self.vrchat_armature)
+            if len(target_objects) < 2:
+                self.report({'WARNING'}, t('ExportModel.vrchat.no_visible_mesh'))
+                return {'CANCELLED'}
+        meshes = target_objects[1:] if target_objects else Common.get_meshes_objects(check=False)
 
         # Check for warnings
-        if not self.action == 'NO_CHECK':
+        if not target_objects and self.action != 'NO_CHECK':
             global _meshes_count, _tris_count, _mat_list, _broken_shapes, _textures_found, _eye_meshes_not_named_body
 
             # Reset export checks
@@ -1007,25 +1019,34 @@ class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
             self.embed_textures = embed_textures
             return bpy_extras.io_utils.ExportHelper.invoke(self, context, None)
 
-        objects = context.selected_objects if self.use_selection else context.view_layer.objects
-        if self.use_visible:
+        objects = target_objects or (context.selected_objects if self.use_selection else context.view_layer.objects)
+        if self.use_visible and not target_objects:
             objects = [obj for obj in objects if obj.visible_get()]
         # Native export must finish before the temporary material graph is removed.
         try:
-            unity_rest_export = self.unity_humanoid and not self.bake_anim
-            with humanoid_export.export_scene(context, objects, unity_rest_export) as (
+            unity_rest_export = bool(target_objects) or (self.unity_humanoid and not self.bake_anim)
+            with humanoid_export.export_scene(
+                context, objects, unity_rest_export, dedicated_vrchat=bool(target_objects)
+            ) as (
                     export_objects, copied), fbx_materials(export_objects), prioritize_limb_children(unity_rest_export):
                 filepath = bpy.path.ensure_ext(self.filepath, self.filename_ext)
-                result = bpy.ops.export_scene.fbx(
-                    'EXEC_DEFAULT', filepath=filepath,
-                    object_types={'EMPTY', 'ARMATURE', 'MESH', 'OTHER'},
-                    use_selection=self.use_selection and not copied, use_visible=self.use_visible and not copied,
-                    use_mesh_modifiers=False, add_leaf_bones=False, bake_anim=self.bake_anim,
-                    apply_scale_options='FBX_SCALE_ALL',
-                    path_mode='COPY' if embed_textures else 'AUTO', embed_textures=embed_textures,
-                    mesh_smooth_type=mesh_smooth_type)
+                # Static target exports use an override, so the file dialog
+                # and exporter never alter the user's object selection.
+                override = {'selected_objects': list(export_objects)} if target_objects and not copied else {}
+                with context.temp_override(**override):
+                    result = bpy.ops.export_scene.fbx(
+                        'EXEC_DEFAULT', filepath=filepath,
+                        object_types={'EMPTY', 'ARMATURE', 'MESH', 'OTHER'},
+                        use_selection=(self.use_selection or bool(target_objects)) and not copied,
+                        use_visible=self.use_visible and not target_objects and not copied,
+                        use_mesh_modifiers=False, add_leaf_bones=False, bake_anim=self.bake_anim and not target_objects,
+                        apply_scale_options='FBX_SCALE_ALL',
+                        path_mode='COPY' if embed_textures else 'AUTO', embed_textures=embed_textures,
+                        mesh_smooth_type=mesh_smooth_type)
                 if unity_rest_export and result == {'FINISHED'}:
                     humanoid_export.write_chest_mapping(filepath, export_objects)
+                if target_objects and result == {'FINISHED'}:
+                    print('Exported 1 VRChat armature and %d visible mesh(es).' % (len(meshes),))
                 return result
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as error:
             self.report({'ERROR'}, 'FBX export failed: %s' % error)

@@ -98,6 +98,9 @@ def register():
             ("CLEANUP", t('Scene.repair_model_scope.cleanup.label'), t('Scene.repair_model_scope.cleanup.desc')),
             ("CUSTOM", t('Scene.repair_model_scope.custom.label'), t('Scene.repair_model_scope.custom.desc')),
             ("AXES", t('Scene.repair_model_scope.axes.label'), t('Scene.repair_model_scope.axes.desc')),
+            ("VRCHAT", t('Scene.repair_model_scope.vrchat.label'), t('Scene.repair_model_scope.vrchat.desc')),
+            ("VRM", t('Scene.repair_model_scope.vrm.label'), t('Scene.repair_model_scope.vrm.desc')),
+            ("ANIMATION", t('Scene.repair_model_scope.animation.label'), t('Scene.repair_model_scope.animation.desc')),
         ],
         default="SAFE"
     )

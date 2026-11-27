@@ -134,6 +134,9 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         row.alignment = 'RIGHT'
         row.scale_y = 1.5
         row.operator(ModelSettings.bl_idname, text="", icon='MODIFIER')
+        if armature_obj and context.scene.repair_model_scope == 'VRCHAT':
+            export = col.operator(Importer.ExportModel.bl_idname, text=t('ExportModel.vrchat.label'), icon='EXPORT')
+            export.vrchat_armature = armature_obj.name
 
         col.separator()
         col.separator()
@@ -193,8 +196,14 @@ class ModelSettings(bpy.types.Operator):
         if scope == 'AXES':
             col.label(text=t('Scene.repair_model_scope.axes.desc'), icon='INFO')
             return
+        if scope in {'VRCHAT', 'VRM', 'ANIMATION'}:
+            col.label(text=t('Scene.repair_model_scope.' + scope.lower() + '.desc'), icon='INFO')
+            if scope == 'ANIMATION':
+                return
         row = col.row(align=True)
         row.prop(context.scene, 'repair_model_type')
+        if scope in {'VRCHAT', 'VRM'}:
+            return
 
         col.separator()
         row = col.row(align=True)
