@@ -27,7 +27,7 @@
 # Edits by: GiveMeAllYourCats, Hotox
 
 import bpy
-from . import mmd_physics, vrm_setup
+from . import bone_axis_display, mmd_physics, selective_repair, vrm_expressions, vrm_physics, vrm_setup
 import copy
 import math
 import platform
@@ -303,7 +303,7 @@ def _scene_bool(scene, name, default=True):
 
 def _repair_options_from_scene(scene):
     """Resolve each preset centrally so changing modes cannot leak stale scene switches."""
-    scope = getattr(scene, 'repair_model_scope', 'SAFE')
+    scope = getattr(scene, 'repair_model_scope', 'TARGETED')
     model_type = getattr(scene, 'repair_model_type', 'AUTO')
 
     options = {
@@ -328,7 +328,14 @@ def _repair_options_from_scene(scene):
         'fix_twist_bones': True,
     }
 
-    if scope == 'SAFE':
+    if scope in {'TARGETED', 'NAMES', 'SURFACE', 'DISPLAY_AXES'}:
+        options.update(dict.fromkeys((
+            'weights', 'hierarchy', 'shapekeys', 'transforms', 'clean_objects', 'model_specific',
+            'join_meshes', 'connect_bones', 'remove_zero_weight', 'combine_mats',
+        ), False))
+        options['rename_bones'] = scope in {'TARGETED', 'NAMES'}
+        options['uvs'] = options['materials'] = scope in {'TARGETED', 'SURFACE'}
+    elif scope == 'SAFE':
         options.update({
             'join_meshes': False,
             'connect_bones': False,
@@ -431,7 +438,7 @@ def _repair_options_from_scene(scene):
     options['preserve_constraints'] = _scene_bool(scene, 'repair_preserve_constraints', False)
     # Dedicated target workflows keep mesh topology stable for exports and actions.
     for name in ('separate_mmd_overlays', 'remove_duplicate_shadows', 'apply_geometry_modifiers'):
-        options[name] = (scope not in {'SIMPLE', 'VRCHAT', 'VRM', 'ANIMATION'}
+        options[name] = (scope not in {'TARGETED', 'NAMES', 'SURFACE', 'SIMPLE', 'VRCHAT', 'VRM', 'ANIMATION'}
                          and _scene_bool(scene, 'repair_' + name, False))
 
     if scope == 'SIMPLE':
@@ -442,7 +449,7 @@ def _repair_options_from_scene(scene):
         options['preserve_constraints'] = False
     options['simple_join_meshes'] = scope == 'SIMPLE' and _scene_bool(scene, 'repair_simple_join_meshes', False)
 
-    if scope in {'SAFE', 'VRCHAT', 'VRM', 'ANIMATION'}:
+    if scope in {'TARGETED', 'NAMES', 'SURFACE', 'SAFE', 'VRCHAT', 'VRM', 'ANIMATION'}:
         # "Safe Rig Repair" promises to keep the IK/FK setup usable, so it always keeps the
         # constraints no matter what the individual switches say.
         options['preserve_ik'] = True
@@ -495,6 +502,10 @@ def _align_repair_axes(armature, model_type):
         protected = bone_axis_repair.external_axis_references(armature) if imported_fbx else ()
         weighted = set()
         if imported_fbx:
+            protected_retarget_bones = bone_axis_repair.humanoid_retarget_rest_bones(armature)
+            protected.update(protected_retarget_bones)
+            print('Preserved %d FBX Humanoid rest frame(s) for animation retargeting.' %
+                  len(protected_retarget_bones))
             for mesh in Common.get_meshes_objects(armature_name=armature.name, check=False):
                 weighted.update(Common.get_used_vertex_group_names(mesh))
         markers = bone_axis_repair.unused_finger_end_markers(armature, weighted, protected) if imported_fbx else ()
@@ -516,6 +527,16 @@ def _finish_repair_axes(armature, options, locked_axes, *, automatic_only=False)
     elif automatic_only or not options['connect_bones']:
         return
     _align_repair_axes(armature, profile)
+
+
+def _reuse_fbx_neck_joint(armature):
+    """Use the authored UE-style neck so a generated joint cannot break Humanoid head mapping."""
+    bones = armature.data.edit_bones
+    head = bones.get('Head')
+    neck = head.parent if head else None
+    if neck and neck.name.casefold() == 'neck_01' and neck.parent and neck.parent.name in {'Chest', 'Upper Chest'}:
+        Common.rename_bone_preserve_weights(neck, 'Neck', armature=armature)
+        print('Reused 1 authored FBX neck joint on the head chain.')
 
 
 def _repair_geometry_counts(meshes):
@@ -565,18 +586,27 @@ def _repair_optional_faces(mesh, options):
 
 
 def _join_repair_meshes(armature, meshes, options, duplicate_shadows):
-    """Keep per-object modifiers live when joining would apply or discard them without consent."""
+    """Join only when per-object render data and authored VRM expressions can survive."""
     opt_in_types = {'MIRROR', 'DECIMATE', 'SUBSURF'}
-    modifiers = [modifier for mesh in meshes if mesh not in duplicate_shadows for modifier in mesh.modifiers
+    joining = [mesh for mesh in meshes if mesh not in duplicate_shadows]
+    modifiers = [modifier for mesh in joining for modifier in mesh.modifiers
                  if modifier.type != 'ARMATURE']
     if any(modifier.type not in opt_in_types for modifier in modifiers) or (
             modifiers and not options['apply_geometry_modifiers']):
         print('Kept %d modifier(s) on %d mesh(es); skipped mesh join.' % (len(modifiers), len(meshes)))
         return meshes
+    conflict, bindings = vrm_expressions.plan_mesh_join(armature, joining)
+    destructive = sum(modifier.type == 'DECIMATE' for modifier in modifiers)
+    if conflict or (bindings and destructive):
+        reason = conflict or '%d decimation modifier(s) and %d expression binding(s)' % (destructive, len(bindings))
+        print('Kept %d mesh(es) separate for VRM expressions: %s.' % (len(joining), reason))
+        return meshes
     vertices, faces = _repair_geometry_counts(meshes)
-    Common.join_meshes(armature_name=armature.name, apply_transformations=False,
-                       repair_shape_keys=options['shapekeys'], check_meshes=False,
-                       exclude_meshes=duplicate_shadows)
+    joined = Common.join_meshes(armature_name=armature.name, apply_transformations=False,
+                                repair_shape_keys=options['shapekeys'], check_meshes=False,
+                                exclude_meshes=duplicate_shadows)
+    if joined is not None:
+        vrm_expressions.redirect_mesh_bindings(bindings, joined)
     current = Common.get_meshes_objects(armature_name=armature.name, check=False)
     after_vertices, after_faces = _repair_geometry_counts(current)
     print('Mesh join: %d → %d objects; vertices %+d, faces %+d.' %
@@ -672,6 +702,55 @@ def _restore_animation_bindings(armature, meshes):
     return restored
 
 
+def _names_only(options):
+    """Prevent a rename-only custom selection from entering the legacy armature pipeline."""
+    return options['scope'] == 'NAMES' or (
+        options['scope'] == 'CUSTOM' and options['rename_bones']
+        and not any(options[key] for key in (
+            'weights', 'hierarchy', 'shapekeys', 'transforms', 'clean_objects', 'model_specific',
+            'join_meshes', 'connect_bones', 'remove_zero_weight', 'uvs', 'materials',
+            'separate_mmd_overlays', 'remove_duplicate_shadows', 'apply_geometry_modifiers',
+        ))
+    )
+
+
+def repair_route(options):
+    """Share preset precedence with the panel so visible effects match the execution path."""
+    scope = options['scope']
+    if _names_only(options):
+        return 'NAMES'
+    if scope in {'TARGETED', 'SURFACE', 'VRCHAT', 'VRM', 'ANIMATION', 'AXES', 'DISPLAY_AXES', 'SIMPLE'}:
+        return scope
+    if options['preserve_ik'] or options['preserve_fk'] or options['preserve_constraints']:
+        return 'PROTECTED'
+    return 'LEGACY'
+
+
+def _repair_selected_defects(operator, context, armature, meshes, route):
+    """Keep object transforms, normal skin and authored control graphs in their original state."""
+    if route == 'SURFACE':
+        if not meshes:
+            operator.report({'WARNING'}, t('FixArmature.error.noMesh'))
+            return {'CANCELLED'}
+        uv_count = selective_repair.repair_invalid_uvs(meshes)
+        material_count = selective_repair.repair_verified_materials(meshes)
+        operator.report({'INFO'}, t('FixArmature.surface.result') % (material_count, uv_count))
+        return {'FINISHED'}
+
+    renamed = selective_repair.repair_verified_names(armature, meshes, keep_authored_vrm=route != 'NAMES')
+    if route == 'NAMES':
+        operator.report({'INFO'}, t('FixArmature.names.result') % renamed)
+        return {'FINISHED'}
+
+    binding_count = _restore_animation_bindings(armature, meshes)
+    uv_count = selective_repair.repair_invalid_uvs(meshes)
+    material_count = selective_repair.repair_verified_materials(meshes)
+    removed_physics = mmd_physics.remove_model_physics(context, armature)
+    operator.report({'INFO'}, t('FixArmature.targeted.result') %
+                    (renamed, binding_count, uv_count, material_count, int(removed_physics)))
+    return {'FINISHED'}
+
+
 def _repair_target_mode(operator, context, armature, meshes, options, saved_data, locked_axes):
     """Keep target-specific work out of the generic path that rewrites control bones and weights."""
     scope = options['scope']
@@ -747,7 +826,26 @@ class FixArmature(bpy.types.Operator):
         repair_options['model_type'], evidence = model_profile.resolve_profile(requested, armature, model_meshes)
         print('Model profile: %s -> %s (%s).' % (requested, repair_options['model_type'], evidence))
         scope = repair_options['scope']
-        target_mode = scope in {'VRCHAT', 'VRM', 'ANIMATION'}
+        route = repair_route(repair_options)
+        print('Repair mode: %s; execution path: %s.' % (scope, route))
+        if route == 'DISPLAY_AXES':
+            if armature.mode == 'EDIT':
+                self.report({'WARNING'}, t('FixArmature.target.object_mode'))
+                return {'CANCELLED'}
+            clear = context.scene.repair_clear_axis_display
+            changed, tested = bone_axis_display.update(armature, clear=clear)
+            if changed and not clear and armature.mode != 'POSE':
+                Common.set_active(armature)
+                Common.switch('POSE')
+            self.report({'INFO'}, t('FixArmature.display_axes.clear' if clear else
+                                    'FixArmature.display_axes.result') % (changed, tested))
+            return {'FINISHED'}
+        if route in {'TARGETED', 'NAMES', 'SURFACE'}:
+            if armature.mode == 'EDIT':
+                self.report({'WARNING'}, t('FixArmature.target.object_mode'))
+                return {'CANCELLED'}
+            return _repair_selected_defects(self, context, armature, model_meshes, route)
+        target_mode = route in {'VRCHAT', 'VRM', 'ANIMATION'}
         if target_mode and (armature.mode == 'EDIT' or (scope == 'VRM' and armature.mode != 'OBJECT')):
             self.report({'WARNING'}, t('FixArmature.target.object_mode'))
             return {'CANCELLED'}
@@ -755,6 +853,7 @@ class FixArmature(bpy.types.Operator):
             self.report({'WARNING'}, t('ConfigureVRMHumanoid.missing_addon'))
             return {'CANCELLED'}
         is_vrm = repair_options['model_type'] == 'VRM'
+        authored_vrm_humanoid = is_vrm and bool(model_profile.vrm_humanoid_assignments(armature.data))
         loose_vrm_meshes = [
             mesh for mesh in Common.get_meshes_objects(mode=2, check=False)
             if mesh.parent is None and mesh.name.endswith(('.baked', '.baked0'))
@@ -768,6 +867,10 @@ class FixArmature(bpy.types.Operator):
             return {'CANCELLED'}
 
         removed_physics = mmd_physics.remove_model_physics(context, armature)
+        clear_vrm_physics = is_vrm and (scope == 'CLEANUP' or (scope == 'FULL' and route == 'LEGACY') or
+                                       (scope == 'VRM' and context.scene.repair_clear_vrm_physics))
+        if clear_vrm_physics:
+            vrm_physics.remove(armature, model_meshes)
         locked_axes = repair_options['model_type'] == 'FBX_XPS' and bone_axis_repair.has_authored_pose(armature)
         if target_mode:
             result = _repair_target_mode(
@@ -779,7 +882,7 @@ class FixArmature(bpy.types.Operator):
 
         print('\nFixing Model:\n')
 
-        if repair_options['scope'] == 'AXES':
+        if route == 'AXES':
             armature = Common.get_armature()
             if bone_axis_repair.has_authored_pose(armature):
                 print('Axis repair: 0 bones changed; the rig has constraints, animation or a pose.')
@@ -791,7 +894,7 @@ class FixArmature(bpy.types.Operator):
             changed, tested = _align_repair_axes(armature, repair_options['model_type'])
             self.report({'INFO'}, t('FixArmature.axes.result') % (changed, tested))
             return {'FINISHED'}
-        if repair_options['scope'] == 'SIMPLE':
+        if route == 'SIMPLE':
             result = _repair_materials_and_binding(context, repair_options, saved_data)
             if result == {'FINISHED'}:
                 from .simple_skeleton import simplify_skeleton
@@ -799,8 +902,7 @@ class FixArmature(bpy.types.Operator):
                 _finish_repair_axes(armature, repair_options, locked_axes, automatic_only=True)
                 self.report({'INFO'}, 'Simple skeleton: merged %d bones and %d vertex groups' % (count, merged))
             return result
-        if (repair_options['preserve_ik'] or repair_options['preserve_fk']
-                or repair_options['preserve_constraints']):
+        if route == 'PROTECTED':
             result = _repair_materials_and_binding(
                 context, repair_options, saved_data, verify_controls=True, locked_axes=locked_axes)
             if result == {'FINISHED'}:
@@ -996,7 +1098,7 @@ class FixArmature(bpy.types.Operator):
                 if layer:
                     get_current_layers.append(i)
 
-        if repair_options['clean_objects'] and len(armature.children) > 1:
+        if repair_options['clean_objects'] and not is_vrm and len(armature.children) > 1:
             for child in armature.children:
                 for child2 in child.children:
                     if child2.type != 'MESH':
@@ -1089,10 +1191,15 @@ class FixArmature(bpy.types.Operator):
         if repair_options['join_meshes']:
             meshes = _join_repair_meshes(armature, meshes, repair_options, duplicate_shadows)
 
+        protected_shapes = vrm_expressions.protected_shape_names(armature, meshes) if repair_options['shapekeys'] else {}
+        if protected_shapes:
+            print('Kept %d VRM expression target or relative base name(s) on %d mesh(es).'
+                  % (sum(map(len, protected_shapes.values())), len(protected_shapes)))
         fixed_uv_coords = 0
         for mesh in meshes:
             Common.unselect_all()
             Common.set_active(mesh)
+            keep_shape_names = protected_shapes.get(mesh.name, ())
 
             # Unlock all mesh transforms
             for i in range(0, 3):
@@ -1106,13 +1213,16 @@ class FixArmature(bpy.types.Operator):
 
             # Fix Source Shapekeys
             if repair_options['model_specific'] and repair_options['shapekeys'] and source_engine and Common.has_shapekeys(mesh):
-                mesh.data.shape_keys.key_blocks[0].name = "Basis"
+                basis = mesh.data.shape_keys.key_blocks[0]
+                if basis.name not in keep_shape_names:
+                    basis.name = "Basis"
 
             # Fix VRM shapekeys
             if repair_options['model_specific'] and repair_options['shapekeys'] and is_vrm and Common.has_shapekeys(mesh):
                 shapekeys = mesh.data.shape_keys.key_blocks
                 for shapekey in shapekeys:
-                    shapekey.name = shapekey.name.replace('_', ' ').replace('Face.M F00 000 Fcl ', '').replace('Face.M F00 000 00 Fcl ', '')
+                    if shapekey.name not in keep_shape_names:
+                        shapekey.name = shapekey.name.replace('_', ' ').replace('Face.M F00 000 Fcl ', '').replace('Face.M F00 000 00 Fcl ', '')
 
                 # Sort shapekeys in categories
                 shapekey_order = []
@@ -1125,7 +1235,7 @@ class FixArmature(bpy.types.Operator):
 
             # Remove empty shape keys and then save the shape key order
             if repair_options['shapekeys']:
-                Common.clean_shapekeys(mesh)
+                Common.clean_shapekeys(mesh, protected_names=keep_shape_names)
                 Common.save_shapekey_order(mesh.name)
 
             # Clean material names. Combining mats would do this too
@@ -1152,7 +1262,8 @@ class FixArmature(bpy.types.Operator):
             # Fix all shape key names of half jp chars
             if repair_options['shapekeys'] and Common.has_shapekeys(mesh):
                 for shapekey in mesh.data.shape_keys.key_blocks:
-                    shapekey.name = Translate.fix_jp_chars(shapekey.name)
+                    if shapekey.name not in keep_shape_names:
+                        shapekey.name = Translate.fix_jp_chars(shapekey.name)
                 Common.save_shapekey_order(mesh.name, force=True)
 
             # Fix faulty UV coordinates
@@ -1536,7 +1647,8 @@ class FixArmature(bpy.types.Operator):
                     # which is where the rest of the control cluster ends up anyway.
                     temp_list_reweight_bones[bone.name] = 'Hips'
                 else:
-                    armature.data.edit_bones.remove(bone)
+                    # The later weight audit can remove this root if it has no skin.
+                    bone.use_connect = False
             else:
                 bone.use_connect = False
 
@@ -1639,7 +1751,9 @@ class FixArmature(bpy.types.Operator):
                 print(spine)
                 temp_list_reweight_bones[spine] = 'Spine'
 
-        # Fix missing neck
+        # Reuse a proven imported joint before generating a missing neck.
+        if repair_options['model_type'] == 'FBX_XPS' and 'Neck' not in armature.data.edit_bones:
+            _reuse_fbx_neck_joint(armature)
         if 'Neck' not in armature.data.edit_bones:
             if 'Chest' in armature.data.edit_bones:
                 if 'Head' in armature.data.edit_bones:
@@ -1750,11 +1864,6 @@ class FixArmature(bpy.types.Operator):
             #         print(bone_name)
             #         bone.hide = False
 
-            # Temporarily remove armature modifier to avoid errors in console
-            for mod in mesh.modifiers:
-                if mod.type == 'ARMATURE':
-                    bpy.ops.object.modifier_remove(modifier=mod.name)
-
             # Fix MMD twist bones
             print('FIX TWIST BONES')
             print(bones_to_delete)
@@ -1817,7 +1926,7 @@ class FixArmature(bpy.types.Operator):
                                 temp_list_reparent_bones[child.name] = bone_parent.name
 
                     # Mix the weights
-                    Common.mix_weights(mesh, bone_child.name, bone_parent.name)
+                    Common.mix_weights(mesh, bone_child.name, bone_parent.name, armature=armature)
 
                     # Add bone to delete list
                     if bone_child.name not in bones_to_delete:
@@ -1884,11 +1993,12 @@ class FixArmature(bpy.types.Operator):
                                     temp_list_reparent_bones[child.name] = bone[0]
 
                         # print(vg.name + " to " + bone[0])
-                        Common.mix_weights(mesh, vg.name, bone[0])
+                        source_name = vg.name
+                        Common.mix_weights(mesh, source_name, bone[0], armature=armature)
 
                         # Add bone to delete list
-                        if vg.name not in bones_to_delete:
-                            bones_to_delete.append(vg.name)
+                        if source_name not in bones_to_delete:
+                            bones_to_delete.append(source_name)
 
             # Old mixing weights. Still important
             for key, value in temp_list_reweight_bones.items():
@@ -1937,22 +2047,19 @@ class FixArmature(bpy.types.Operator):
 
                 # Mix the weights
                 # print(vg_from.name, 'into', vg_to.name)
-                Common.mix_weights(mesh, vg_from.name, vg_to.name)
+                source_name = vg_from.name
+                Common.mix_weights(mesh, source_name, vg_to.name, armature=armature)
 
                 # Add bone to delete list
-                if vg_from.name not in bones_to_delete:
-                    bones_to_delete.append(vg_from.name)
-
-            # Put back armature modifier
-            mod = mesh.modifiers.new("Armature", 'ARMATURE')
-            mod.object = armature
+                if source_name not in bones_to_delete:
+                    bones_to_delete.append(source_name)
 
             # Delete Upper Chest, if selected
             if not repair_options['keep_upper_chest']:
                 upper_chest_name = 'Upper Chest' if 'Upper Chest' in mesh.vertex_groups else (
                     'UpperChest' if 'UpperChest' in mesh.vertex_groups else None)
                 if upper_chest_name and 'Chest' in mesh.vertex_groups:
-                    Common.mix_weights(mesh, upper_chest_name, 'Chest')
+                    Common.mix_weights(mesh, upper_chest_name, 'Chest', armature=armature)
 
                     # Add bone to delete list
                     if upper_chest_name not in bones_to_delete:
@@ -2034,6 +2141,9 @@ class FixArmature(bpy.types.Operator):
 
         if repair_options['weights'] or repair_options['hierarchy']:
             Common.repair_armature_binding(armature)
+        if authored_vrm_humanoid:
+            restored = vrm_setup.fill_missing_required_joints(armature)
+            print('Restored %d missing authored VRM required joint mapping(s).' % restored)
 
         # # This is code for testing
         # print('LOOKING FOR BONES!')

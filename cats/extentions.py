@@ -101,8 +101,24 @@ def register():
             ("VRCHAT", t('Scene.repair_model_scope.vrchat.label'), t('Scene.repair_model_scope.vrchat.desc')),
             ("VRM", t('Scene.repair_model_scope.vrm.label'), t('Scene.repair_model_scope.vrm.desc')),
             ("ANIMATION", t('Scene.repair_model_scope.animation.label'), t('Scene.repair_model_scope.animation.desc')),
+            ("TARGETED", t('Scene.repair_model_scope.targeted.label'), t('Scene.repair_model_scope.targeted.desc')),
+            ("NAMES", t('Scene.repair_model_scope.names.label'), t('Scene.repair_model_scope.names.desc')),
+            ("SURFACE", t('Scene.repair_model_scope.surface.label'), t('Scene.repair_model_scope.surface.desc')),
+            ("DISPLAY_AXES", t('Scene.repair_model_scope.display_axes.label'), t('Scene.repair_model_scope.display_axes.desc')),
         ],
-        default="SAFE"
+        default="TARGETED"
+    )
+
+    Scene.repair_clear_axis_display = BoolProperty(
+        name=t('Scene.repair_clear_axis_display.label'),
+        description=t('Scene.repair_clear_axis_display.desc'),
+        default=False,
+    )
+
+    Scene.repair_clear_vrm_physics = BoolProperty(
+        name=t('Scene.repair_clear_vrm_physics.label'),
+        description=t('Scene.repair_clear_vrm_physics.desc'),
+        default=False,
     )
 
     Scene.repair_model_type = EnumProperty(

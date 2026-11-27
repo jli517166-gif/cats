@@ -137,22 +137,54 @@ def _mesh_weight_map(mesh, group):
     return weights
 
 
-def _merge_vertex_group_into(mesh, source_group, target_group):
+def _transfer_skin_weights(mesh, routes, remove_groups, deform_names):
+    """Merge all parts of a transfer before writing so Blender's 1.0 cap cannot discard weight."""
+    groups = {group.index: group for group in mesh.vertex_groups}
+    destinations = {index for route in routes.values() for index, _ in route}
+    deform = {index for index, group in groups.items() if group.name in deform_names} | destinations
+    affected = scaled = 0
+    for vertex in mesh.data.vertices:
+        weights = {g.group: g.weight for g in vertex.groups if g.weight > 0}
+        sources = weights.keys() & routes.keys()
+        if not sources:
+            continue
+        merged = {}
+        for index in sources:
+            for target, fraction in routes[index]:
+                merged[target] = merged.get(target, 0.0) + weights[index] * fraction
+        for index in merged.keys() - sources:
+            merged[index] += weights.get(index, 0.0)
+        largest = max(merged.values())
+        if largest > 1.0:
+            remaining = {index: weights[index] for index in weights.keys() & deform - sources}
+            remaining.update(merged)
+            merged = {index: weight / largest for index, weight in remaining.items()}
+            scaled += 1
+        for index, weight in merged.items():
+            groups[index].add([vertex.index], weight, 'REPLACE')
+        affected += 1
+    for group in remove_groups:
+        mesh.vertex_groups.remove(group)
+    if affected:
+        print('Transferred weights on %d vertex/vertices of %s, proportionally scaled %d.'
+              % (affected, mesh.name, scaled))
+    return affected
+
+
+def _deforming_bone_names(armature):
+    """Read the live mode because rename steps run before Edit Mode bone names are committed."""
+    if armature is None:
+        return set()
+    bones = armature.data.edit_bones if armature.mode == 'EDIT' else armature.data.bones
+    return {bone.name for bone in bones if bone.use_deform}
+
+
+def _merge_vertex_group_into(mesh, source_group, target_group, deform_names=()):
+    """Transfer a complete influence rather than clamp its destination before normalization."""
     if not mesh or not source_group or not target_group or source_group.index == target_group.index:
         return 0
-
-    changed = 0
-    source_weights = _mesh_weight_map(mesh, source_group)
-    for vertex_index, source_weight in source_weights.items():
-        try:
-            target_weight = target_group.weight(vertex_index)
-        except RuntimeError:
-            target_weight = 0.0
-        target_group.add([vertex_index], min(source_weight + target_weight, 1.0), 'REPLACE')
-        changed += 1
-
-    mesh.vertex_groups.remove(source_group)
-    return changed
+    return _transfer_skin_weights(mesh, {source_group.index: ((target_group.index, 1.0),)},
+                                  (source_group,), deform_names)
 
 
 def _merge_duplicate_bone_vertex_groups(mesh, bone_names):
@@ -172,7 +204,7 @@ def _merge_duplicate_bone_vertex_groups(mesh, bone_names):
 
         target_group = mesh.vertex_groups.get(target_name)
         if target_group:
-            changed += _merge_vertex_group_into(mesh, group, target_group)
+            changed += _merge_vertex_group_into(mesh, group, target_group, bone_names)
         else:
             group.name = target_name
             changed += 1
@@ -440,13 +472,15 @@ def delete_zero_weight(armature_name=None, ignore='', preserve_ik=True, preserve
     return count
 
 
-def mix_weights(mesh, vg_from, vg_to, mix_strength=1.0, mix_mode='ADD', delete_old_vg=True):
+def mix_weights(mesh, vg_from, vg_to, mix_strength=1.0, mix_mode='ADD', delete_old_vg=True, *, armature=None):
     mesh.active_shape_key_index = 0
 
     from_group = mesh.vertex_groups.get(vg_from)
     to_group = mesh.vertex_groups.get(vg_to)
     if not from_group or not to_group:
         return
+    if mix_mode == 'ADD' and mix_strength == 1.0 and delete_old_vg:
+        return _merge_vertex_group_into(mesh, from_group, to_group, _deforming_bone_names(armature))
 
     from_index = from_group.index
     to_index = to_group.index
@@ -490,7 +524,7 @@ def mix_weights(mesh, vg_from, vg_to, mix_strength=1.0, mix_mode='ADD', delete_o
     mesh.active_shape_key_index = 0  # This line fixes a visual bug in 2.80 which causes random weights to be stuck after being merged
 
 
-def rename_vertex_group_preserve_weights(mesh, old_name, new_name):
+def rename_vertex_group_preserve_weights(mesh, old_name, new_name, *, armature=None):
     if not mesh or old_name == new_name:
         return
 
@@ -503,21 +537,7 @@ def rename_vertex_group_preserve_weights(mesh, old_name, new_name):
         old_group.name = new_name
         return
 
-    if old_group.index == new_group.index:
-        return
-
-    for vertex in mesh.data.vertices:
-        try:
-            old_weight = old_group.weight(vertex.index)
-        except RuntimeError:
-            continue
-        try:
-            new_weight = new_group.weight(vertex.index)
-        except RuntimeError:
-            new_weight = 0.0
-        new_group.add([vertex.index], min(old_weight + new_weight, 1.0), 'REPLACE')
-
-    mesh.vertex_groups.remove(old_group)
+    _merge_vertex_group_into(mesh, old_group, new_group, _deforming_bone_names(armature))
 
 
 def sync_vertex_groups_for_renamed_bone(old_name, new_name, armature=None):
@@ -526,7 +546,7 @@ def sync_vertex_groups_for_renamed_bone(old_name, new_name, armature=None):
 
     meshes = get_meshes_objects(armature_name=armature.name if armature else None, check=False)
     for mesh in meshes:
-        rename_vertex_group_preserve_weights(mesh, old_name, new_name)
+        rename_vertex_group_preserve_weights(mesh, old_name, new_name, armature=armature)
 
 
 def rename_bone_preserve_weights(bone, new_name, armature=None):
@@ -537,6 +557,14 @@ def rename_bone_preserve_weights(bone, new_name, armature=None):
     if old_name == new_name:
         return
 
+    owner = getattr(bone.id_data, 'data', bone.id_data)
+    bones = getattr(owner, 'edit_bones', ()) or getattr(owner, 'bones', ())
+    if new_name in bones:
+        # Blender generates a suffix for the renamed bone. The existing bone
+        # and its group still own the unsuffixed name.
+        bone.name = new_name
+        sync_vertex_groups_for_renamed_bone(old_name, bone.name, armature=armature)
+        return
     sync_vertex_groups_for_renamed_bone(old_name, new_name, armature=armature)
     bone.name = new_name
     if bone.name != new_name:
@@ -576,12 +604,14 @@ def reassign_weights_of_deleted_bones(armature, bone_names):
     previous_mode = armature.mode
     switch('OBJECT')
     try:
-        hips_exists = 'Hips' in armature.data.bones and 'Hips' not in delete_names
+        deform_names = _deforming_bone_names(armature)
+        hips_exists = 'Hips' in deform_names and 'Hips' not in delete_names
+        skipped_names = delete_names | (set(armature.data.bones.keys()) - deform_names)
         for mesh in meshes:
             used_names = get_used_vertex_group_names(mesh)
             for bone_name in sorted(delete_names & used_names):
                 if bone_name not in target_cache:
-                    target = get_surviving_parent_bone_name(armature, bone_name, delete_names)
+                    target = get_surviving_parent_bone_name(armature, bone_name, skipped_names)
                     if target is None and hips_exists:
                         target = 'Hips'
                     target_cache[bone_name] = target
@@ -591,7 +621,7 @@ def reassign_weights_of_deleted_bones(armature, bone_names):
                 if mesh.vertex_groups.get(target) is None:
                     # The target is always an existing bone, so the new group is bound to something
                     mesh.vertex_groups.new(name=target)
-                mix_weights(mesh, bone_name, target)
+                mix_weights(mesh, bone_name, target, armature=armature)
                 moved += 1
     finally:
         switch(previous_mode)
@@ -629,23 +659,14 @@ def fix_twist_bones(mesh, bones_to_delete, armature=None):
             vg_twist2 = mesh.vertex_groups.get(bone_type + 'Twist2_' + suffix)
             vg_twist3 = mesh.vertex_groups.get(bone_type + 'Twist3_' + suffix)
 
-            mix_weights(mesh, vg_twist.name, vg_parent.name, mix_strength=0.2, delete_old_vg=False)
-            mix_weights(mesh, vg_twist.name, vg_twist.name, mix_strength=0.2, mix_mode='SUB', delete_old_vg=False)
-
-            if vg_twist1:
-                bones_to_delete.append(vg_twist1.name)
-                mix_weights(mesh, vg_twist1.name, vg_twist.name, mix_strength=0.25, delete_old_vg=False)
-                mix_weights(mesh, vg_twist1.name, vg_parent.name, mix_strength=0.75)
-
-            if vg_twist2:
-                bones_to_delete.append(vg_twist2.name)
-                mix_weights(mesh, vg_twist2.name, vg_twist.name, mix_strength=0.5, delete_old_vg=False)
-                mix_weights(mesh, vg_twist2.name, vg_parent.name, mix_strength=0.5)
-
-            if vg_twist3:
-                bones_to_delete.append(vg_twist3.name)
-                mix_weights(mesh, vg_twist3.name, vg_twist.name, mix_strength=0.75, delete_old_vg=False)
-                mix_weights(mesh, vg_twist3.name, vg_parent.name, mix_strength=0.25)
+            routes = {vg_twist.index: ((vg_twist.index, 0.8), (vg_parent.index, 0.2))}
+            remove = []
+            for group, share in ((vg_twist1, 0.25), (vg_twist2, 0.5), (vg_twist3, 0.75)):
+                if group is not None:
+                    routes[group.index] = ((vg_twist.index, share), (vg_parent.index, 1.0 - share))
+                    remove.append(group)
+                    bones_to_delete.append(group.name)
+            _transfer_skin_weights(mesh, routes, remove, _deforming_bone_names(armature))
 
 
 __all__ = ['remove_unused_vertex_groups', 'remove_unused_vertex_groups_of_mesh', 'find_center_vector_of_vertex_group', 'vertex_group_exists', 'repair_mesh', '_mesh_weight_map', '_merge_vertex_group_into', '_merge_duplicate_bone_vertex_groups', '_normalize_deform_vertex_weights', 'repair_armature_binding', 'weight_statistics', '_dominant_axis', 'weight_directions', 'isEmptyGroup', 'removeEmptyGroups', 'removeZeroVerts', 'delete_zero_weight', 'mix_weights', 'rename_vertex_group_preserve_weights', 'sync_vertex_groups_for_renamed_bone', 'rename_bone_preserve_weights', 'get_used_vertex_group_names', 'reassign_weights_of_deleted_bones', 'fix_twist_bones']

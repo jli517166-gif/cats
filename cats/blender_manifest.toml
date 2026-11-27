@@ -1,14 +1,14 @@
 schema_version = "1.0.0"
 
 id = "cats_blender_plugin"
-version = "5.0.14"
-name = "Fork of CATS for Blender 5.2 LTS"
-tagline = "CATS model tools maintained for Blender 5.2 LTS"
+version = "5.0.20"
+name = "Fork of CATS for Blender 5.2 and 5.3"
+tagline = "CATS model repair and export tools"
 maintainer = "CATS contributors and Blender 5.2 fork contributors"
 type = "add-on"
 
 blender_version_min = "5.2.0"
-blender_version_max = "5.3.0"
+blender_version_max = "5.4.0"
 
 license = [
   "SPDX:MIT",

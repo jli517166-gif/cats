@@ -40,6 +40,7 @@ from . import settings as Settings
 from . import fbx_patch as Fbx_patch
 from .fbx_materials import fbx_materials
 from . import humanoid_export
+from . import unity_texture_package
 from . import vrm_setup
 from .fbx_humanoid_order import prioritize_limb_children
 from .common import version_2_79_or_older
@@ -883,11 +884,17 @@ class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
     unity_humanoid = bpy.props.BoolProperty(
         name=t('ExportModel.unity_humanoid.label'), description=t('ExportModel.unity_humanoid.desc'), default=False)
     vrchat_armature = bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    unity_texture_files = bpy.props.BoolProperty(
+        name=t('ExportModel.vrchat.texture_files.label'),
+        description=t('ExportModel.vrchat.texture_files.desc'), default=True)
 
     def draw(self, context):
         """Expose common export choices without requiring a second FBX file dialog."""
         if self.vrchat_armature:
-            self.layout.prop(self, 'embed_textures')
+            self.layout.prop(self, 'unity_texture_files')
+            row = self.layout.row()
+            row.active = not self.unity_texture_files
+            row.prop(self, 'embed_textures')
             return
         for name in ('use_selection', 'use_visible', 'bake_anim', 'embed_textures'):
             self.layout.prop(self, name)
@@ -1022,20 +1029,25 @@ class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
         objects = target_objects or (context.selected_objects if self.use_selection else context.view_layer.objects)
         if self.use_visible and not target_objects:
             objects = [obj for obj in objects if obj.visible_get()]
+        texture_files = bool(target_objects) and self.unity_texture_files
+        embed_textures = embed_textures or texture_files
+        filepath = bpy.path.ensure_ext(bpy.path.abspath(self.filepath), self.filename_ext)
         # Native export must finish before the temporary material graph is removed.
         try:
             unity_rest_export = bool(target_objects) or (self.unity_humanoid and not self.bake_anim)
             with humanoid_export.export_scene(
                 context, objects, unity_rest_export, dedicated_vrchat=bool(target_objects)
             ) as (
-                    export_objects, copied), fbx_materials(export_objects), prioritize_limb_children(unity_rest_export):
-                filepath = bpy.path.ensure_ext(self.filepath, self.filename_ext)
+                    export_objects, copied), fbx_materials(export_objects), prioritize_limb_children(unity_rest_export), \
+                    unity_texture_package.staged_fbx(filepath, texture_files) as output:
+                if texture_files:
+                    unity_texture_package.check_source_names(export_objects)
                 # Static target exports use an override, so the file dialog
                 # and exporter never alter the user's object selection.
                 override = {'selected_objects': list(export_objects)} if target_objects and not copied else {}
                 with context.temp_override(**override):
                     result = bpy.ops.export_scene.fbx(
-                        'EXEC_DEFAULT', filepath=filepath,
+                        'EXEC_DEFAULT', filepath=output,
                         object_types={'EMPTY', 'ARMATURE', 'MESH', 'OTHER'},
                         use_selection=(self.use_selection or bool(target_objects)) and not copied,
                         use_visible=self.use_visible and not target_objects and not copied,
@@ -1044,7 +1056,10 @@ class ExportModel(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
                         path_mode='COPY' if embed_textures else 'AUTO', embed_textures=embed_textures,
                         mesh_smooth_type=mesh_smooth_type)
                 if unity_rest_export and result == {'FINISHED'}:
-                    humanoid_export.write_chest_mapping(filepath, export_objects)
+                    humanoid_export.write_chest_mapping(output, export_objects)
+                if texture_files and result == {'FINISHED'}:
+                    count = unity_texture_package.publish(output, filepath)
+                    self.report({'INFO'}, t('ExportModel.vrchat.texture_files.done') % count)
                 if target_objects and result == {'FINISHED'}:
                     print('Exported 1 VRChat armature and %d visible mesh(es).' % (len(meshes),))
                 return result

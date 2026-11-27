@@ -1,6 +1,7 @@
 """Recover anatomical and numbered accessory axes using corroborated rig structure."""
 
 import re
+from operator import attrgetter
 
 import bpy
 from mathutils import Matrix
@@ -37,7 +38,7 @@ def _named_bones(edit_bones, import_aliases=True):
     return {name: bone for name, bone in named.items() if name not in duplicates}
 
 
-def _joint_targets(named):
+def _joint_targets(named, head_of=attrgetter('head')):
     """Use only corroborated parent links and named joints to identify the intended direction."""
     pairs = [('Spine', 'Chest'), ('Chest', 'Upper Chest'),
              ('Chest', 'Neck'), ('Upper Chest', 'Neck'), ('Neck', 'Head')]
@@ -52,15 +53,15 @@ def _joint_targets(named):
         if wrist is not None:
             roots = [named.get(f'{finger}1_{short}') for finger in
                      ('IndexFinger', 'MiddleFinger', 'RingFinger', 'LittleFinger')]
-            attached = [finger.head.copy() for finger in roots
+            attached = [head_of(finger).copy() for finger in roots
                         if finger is not None and finger.parent == wrist]
             if len(attached) >= 2:
-                palm = sum(attached, wrist.head * 0) / len(attached)
+                palm = sum(attached, head_of(wrist) * 0) / len(attached)
                 yield wrist, palm, True
     for parent_name, child_name in pairs:
         parent, child = named.get(parent_name), named.get(child_name)
         if parent is not None and child is not None and child.parent == parent:
-            yield parent, child.head.copy(), False
+            yield parent, head_of(child).copy(), False
 
 
 def _aim_tail(bone, tail, export_marker=None):
@@ -150,7 +151,7 @@ def _fbx_end_directions(named):
         yield from feet
 
 
-def _numbered_directions(edit_bones, weighted):
+def _numbered_directions(edit_bones, weighted, head_of=attrgetter('head')):
     """Prefer the same numbered series over unrelated branches at a hair or cloth joint."""
     series = {}
     for bone in edit_bones:
@@ -167,13 +168,13 @@ def _numbered_directions(edit_bones, weighted):
             next_members.sort(key=lambda item: item[0])
             first = next_members[0][0]
             if len(next_members) == 1 or (first == index + 1 and next_members[1][0] != first):
-                yield bone, next_members[0][1].head - bone.head, False
+                yield bone, head_of(next_members[0][1]) - head_of(bone), False
         elif bone.parent is not None and bone.parent.name in series:
             parent_family, parent_index = series[bone.parent.name]
             if parent_family == family and parent_index < index:
                 # The last joint keeps the tangent of its own branch even if a pin or
                 # ribbon from a different series is parented here.
-                yield bone, bone.head - bone.parent.head, True
+                yield bone, head_of(bone) - head_of(bone.parent), True
 
 
 def _limb_helper_directions(edit_bones, named, weighted):
@@ -251,6 +252,34 @@ def external_axis_references(armature):
     for name in tuple(protected):
         protected.update(parent.name for parent in armature.data.bones[name].parent_recursive)
     return protected
+
+
+def humanoid_retarget_rest_bones(armature):
+    """Keep coherent imported Humanoid frames because rest vertices alone cannot validate retargeting."""
+    named = _named_bones(armature.data.bones)
+    hips = named.get('Hips')
+    spine = named.get('Spine')
+    head = named.get('Head')
+    if not hips or not spine or not head or hips not in spine.parent_recursive or spine not in head.parent_recursive:
+        return set()
+
+    matrix = armature.matrix_world
+    if (matrix @ head.head_local).z <= (matrix @ hips.head_local).z:
+        return set()
+    for side in ('Left', 'Right'):
+        leg, knee, ankle = (named.get(f'{side} {joint}') for joint in ('leg', 'knee', 'ankle'))
+        if not leg or not knee or not ankle or hips not in leg.parent_recursive or knee.parent != leg or ankle.parent != knee:
+            return set()
+        leg_z, knee_z, ankle_z = ((matrix @ bone.head_local).z for bone in (leg, knee, ankle))
+        if not leg_z > knee_z > ankle_z:
+            return set()
+
+    roles = {'Hips', 'Spine', 'Chest', 'Upper Chest', 'Neck', 'Head'}
+    roles.update(f'{side} {joint}' for side in ('Left', 'Right') for joint in
+                 ('shoulder', 'arm', 'elbow', 'wrist', 'leg', 'knee', 'ankle', 'toe'))
+    roles.update(f'{finger}{index}_{side}' for finger, first in _FINGERS
+                 for index in range(first, first + 3) for side in ('L', 'R'))
+    return {named[role].name for role in roles if role in named}
 
 
 def unused_finger_end_markers(armature, weighted, protected):

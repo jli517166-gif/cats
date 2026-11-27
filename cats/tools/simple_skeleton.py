@@ -239,26 +239,47 @@ def simplify_skeleton(armature):
                 or index is None or index % 2 == 0):
             keep.add(bone.name)
     parallel = _keep_parallel_helpers(bones, keep)
-    # Prefer ancestors for all fusions. A root fallback lets a detached IK
-    # control be deleted without reparenting any surviving independent branch.
+    meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
+    deform_names = {bone.name for bone in bones if bone.use_deform}
+
+    # Bone parenting can use a control, but skin weights must go to an already
+    # deforming bone. Keep an actively weighted bone if its branch has no such
+    # recipient. Activating a control could also activate weights on untouched
+    # vertices, including groups used as modifier masks.
     fallback = next((bone for bone in bones if bone.name in keep and not bone.parent), None)
+    deform_fallback = fallback if fallback and fallback.use_deform else None
+    deform_keep = keep & deform_names
+    unmergeable = set()
+    if deform_fallback is None:
+        unmergeable = {bone.name for bone in bones if bone.use_deform and bone.name not in keep
+                       and _surviving_parent(bone, deform_keep) is None}
+        if unmergeable:
+            unmergeable.intersection_update(
+                name for mesh in meshes for name in Common.get_used_vertex_group_names(mesh))
+    keep.update(unmergeable)
+    deform_keep.update(unmergeable)
+    print('SIMPLE kept %d weighted bone(s) without a surviving deform recipient.' % len(unmergeable))
+
     targets = {}
+    weight_targets = {}
     for bone in bones:
         if bone.name not in keep:
             parent = _surviving_parent(bone, keep) or fallback
             if parent:
                 targets[bone.name] = parent.name
+                if bone.name in deform_names:
+                    recipient = _surviving_parent(bone, deform_keep) or deform_fallback
+                    if recipient is not None:
+                        weight_targets[bone.name] = recipient.name
     if not targets:
         return 0, 0
 
-    meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
-    deform_names = {bone.name for bone in bones if bone.use_deform}
     manager = bpy.context.window_manager
     manager.progress_begin(0, len(meshes) + 1)
     merged = 0
     try:
         for index, mesh in enumerate(meshes):
-            merged += _merge_mesh_weights(mesh, targets, deform_names)
+            merged += _merge_mesh_weights(mesh, weight_targets, deform_names)
             manager.progress_update(index + 1)
     finally:
         manager.progress_end()
@@ -294,10 +315,6 @@ def simplify_skeleton(armature):
     for name in targets:
         edit_bones.remove(edit_bones[name])
     Common.switch('OBJECT')
-    for name in set(targets.values()):
-        bone = armature.data.bones.get(name)
-        if bone:
-            bone.use_deform = True
     print('Simple skeleton: %d bones, %d groups, %d constraints, %.3fs' %
           (len(targets), merged, removed_constraints, perf_counter() - started))
     print('SIMPLE retained %d parallel helper(s) to preserve FK deformation.' % len(parallel))

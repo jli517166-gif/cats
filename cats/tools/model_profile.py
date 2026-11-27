@@ -48,6 +48,15 @@ def _has_game_rig_names(names):
     return {'LeftUpLeg', 'RightUpLeg', 'LeftHandThumb1', 'RightHandThumb1'}.issubset(names)
 
 
+def authored_game_naming(names, include_helpers=True):
+    """Recognize established FBX naming conventions because external humanoid mapping can rely on them."""
+    if sum(Common.biped_bone_name(name) is not None for name in names) >= 8:
+        return 'Biped skeleton'
+    if include_helpers and _has_game_rig_names(names):
+        return 'game humanoid and helper names'
+    return None
+
+
 def resolve_profile(requested, armature, meshes):
     """Match only this rig so a second model cannot activate another format's repair."""
     if requested != 'AUTO':
@@ -67,8 +76,7 @@ def resolve_profile(requested, armature, meshes):
     names = [bone.name for bone in armature.data.bones]
     if any(name.startswith('ValveBiped') for name in names):
         return 'SOURCE', 'ValveBiped bones'
-    if sum(Common.biped_bone_name(name) is not None for name in names) >= 8:
-        return 'FBX_XPS', 'Biped skeleton'
-    if meshes and _has_game_rig_names(names):
-        return 'FBX_XPS', 'game humanoid and helper names'
+    game_naming = authored_game_naming(names, include_helpers=bool(meshes))
+    if game_naming:
+        return 'FBX_XPS', game_naming
     return 'GENERIC', 'no format-specific rig metadata'

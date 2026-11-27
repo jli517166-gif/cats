@@ -31,7 +31,7 @@ import bmesh
 import platform
 
 from math import degrees
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from datetime import datetime
 from html.parser import HTMLParser
 from html.entities import name2codepoint
@@ -368,13 +368,27 @@ def apply_modifier(mod, as_shapekey=False):
 
 
 def remove_empty():
+    """Remove a plain armature container without losing the coordinate frame it supplied."""
     armature = set_default_stage()
-    if armature.parent and armature.parent.type == 'EMPTY':
-        unselect_all()
-        set_active(armature.parent)
-        # use_global was removed in Blender 4.1+
-        bpy.ops.object.delete()
-        unselect_all()
+    parent = armature.parent
+    if not parent or parent.type != 'EMPTY':
+        return
+    if (len(parent.children) != 1 or parent.parent or parent.animation_data or parent.constraints
+            or armature.animation_data or armature.constraints):
+        print('Kept 1 shared, nested or animated armature container.')
+        return
+    world = armature.matrix_world.copy()
+    baked = Matrix.LocRotScale(*world.decompose())
+    if any(abs(a - b) > 1e-5 for row_a, row_b in zip(world, baked) for a, b in zip(row_a, row_b)):
+        print('Kept 1 armature container carrying a non-decomposable world transform.')
+        return
+    armature.parent = None
+    armature.matrix_world = world
+    unselect_all()
+    set_active(parent)
+    bpy.ops.object.delete()
+    unselect_all()
+    print('Removed 1 armature container; preserved its rig world transform.')
 
 
 
@@ -905,21 +919,22 @@ BIPED_RE = re.compile(r'^bip\s*\d+[\s_]*(.*)$', re.IGNORECASE)
 
 
 def apply_transforms(armature_name=None):
+    """Isolate shared data before baking transforms because linked users have independent transforms."""
     if not armature_name:
         armature_name = bpy.context.scene.armature
     armature = get_armature(armature_name=armature_name)
-
-    # Apply transforms on armature
     unselect_all()
     set_active(armature)
     switch('OBJECT')
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-
-    # Apply transforms of meshes
-    for mesh in get_meshes_objects(armature_name=armature_name):
+    objects = [armature, *get_meshes_objects(armature_name=armature_name)]
+    isolated = 0
+    for obj in objects:
         unselect_all()
-        set_active(mesh)
-        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        set_active(obj)
+        original = obj.data
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True, isolate_users=True)
+        isolated += obj.data != original
+    print('Applied transforms to %d object(s); isolated %d shared data-block(s).' % (len(objects), isolated))
 
 
 def apply_all_transforms():
@@ -1170,13 +1185,14 @@ def prepare_separation(mesh):
     clean_material_names(mesh)
 
 
-def clean_shapekeys(mesh):
+def clean_shapekeys(mesh, protected_names=()):
+    """Keep externally referenced keys because even an empty one is part of the expression map."""
     # Remove empty shapekeys
     if has_shapekeys(mesh):
         for kb in mesh.data.shape_keys.key_blocks:
-            if can_remove_shapekey(kb):
+            if kb.name not in protected_names and can_remove_shapekey(kb):
                 mesh.shape_key_remove(kb)
-        if len(mesh.data.shape_keys.key_blocks) == 1:
+        if len(mesh.data.shape_keys.key_blocks) == 1 and mesh.data.shape_keys.key_blocks[0].name not in protected_names:
             mesh.shape_key_remove(mesh.data.shape_keys.key_blocks[0])
 
 

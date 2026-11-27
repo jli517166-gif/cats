@@ -11,6 +11,7 @@ from ..tools import eyetracking as Eyetracking
 from ..tools import armature_manual as Armature_manual
 from ..tools.register import register_wrap
 from ..tools.translations import t
+from .repair_modes import draw_repair_mode
 
 
 @register_wrap
@@ -125,7 +126,11 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         col.separator()
         col.separator()
 
-        col.prop(context.scene, 'repair_model_scope')
+        draw_repair_mode(col, context.scene, compact=True)
+        if context.scene.repair_model_scope == 'DISPLAY_AXES':
+            col.prop(context.scene, 'repair_clear_axis_display')
+        elif context.scene.repair_model_scope == 'VRM':
+            col.prop(context.scene, 'repair_clear_vrm_physics')
         split = col.row(align=True)
         row = split.row(align=True)
         row.scale_y = 1.5
@@ -133,7 +138,7 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         row = split.row(align=True)
         row.alignment = 'RIGHT'
         row.scale_y = 1.5
-        row.operator(ModelSettings.bl_idname, text="", icon='MODIFIER')
+        row.operator(ModelSettings.bl_idname, text=t('RepairModes.details'), icon='PREFERENCES')
         if armature_obj and context.scene.repair_model_scope == 'VRCHAT':
             export = col.operator(Importer.ExportModel.bl_idname, text=t('ExportModel.vrchat.label'), icon='EXPORT')
             export.vrchat_armature = armature_obj.name
@@ -187,118 +192,64 @@ class ModelSettings(bpy.types.Operator):
         return True
 
     def draw(self, context):
-        layout = self.layout
-        col = layout.column(align=True)
-        scope = context.scene.repair_model_scope
-
-        row = col.row(align=True)
-        row.prop(context.scene, 'repair_model_scope')
-        col.label(text=t('FixArmature.mmd.physics_policy'), icon='INFO')
-        if scope == 'AXES':
-            col.label(text=t('Scene.repair_model_scope.axes.desc'), icon='INFO')
+        scene = context.scene
+        col = self.layout.column(align=True)
+        draw_repair_mode(col, scene)
+        options = Armature._repair_options_from_scene(scene)
+        route = Armature.repair_route(options)
+        scope = scene.repair_model_scope
+        if scope == 'DISPLAY_AXES':
+            col.prop(scene, 'repair_clear_axis_display')
             return
-        if scope in {'VRCHAT', 'VRM', 'ANIMATION'}:
-            col.label(text=t('Scene.repair_model_scope.' + scope.lower() + '.desc'), icon='INFO')
-            if scope == 'ANIMATION':
-                return
-        row = col.row(align=True)
-        row.prop(context.scene, 'repair_model_type')
-        if scope in {'VRCHAT', 'VRM'}:
+        if scope in {'TARGETED', 'NAMES', 'SURFACE', 'ANIMATION'}:
+            return
+        col.separator()
+        col.prop(scene, 'repair_model_type')
+        if scope == 'VRM':
+            col.prop(scene, 'repair_clear_vrm_physics')
+        if scope in {'AXES', 'VRCHAT', 'VRM'}:
             return
 
-        col.separator()
-        row = col.row(align=True)
-        row.label(text=t('ModelSettings.section.protection'), icon='LOCKED')
-        preserve_controls = scope != 'SIMPLE'
-        row = col.row(align=True)
-        row.enabled = preserve_controls
-        row.prop(context.scene, 'repair_preserve_ik')
-        row = col.row(align=True)
-        row.enabled = preserve_controls
-        row.prop(context.scene, 'repair_preserve_fk')
-        row = col.row(align=True)
-        row.enabled = preserve_controls
-        row.prop(context.scene, 'repair_preserve_constraints')
-        if not preserve_controls:
-            col.label(text=t('Scene.repair_model_scope.simple.no_controls'), icon='INFO')
-
-        col.separator()
-        col.label(text=t('ModelSettings.section.geometry'), icon='MODIFIER')
-        geometry = col.column(align=True)
-        geometry.enabled = scope != 'SIMPLE'
-        geometry.prop(context.scene, 'repair_separate_mmd_overlays')
-        geometry.prop(context.scene, 'repair_remove_duplicate_shadows')
-        geometry.prop(context.scene, 'repair_apply_geometry_modifiers')
         if scope == 'SIMPLE':
-            col.prop(context.scene, 'repair_simple_join_meshes')
+            col.prop(scene, 'repair_simple_join_meshes')
+            return
 
-        col.separator()
-        custom_options = scope == 'CUSTOM'
-        row = col.row(align=True)
-        row.label(text=t('ModelSettings.section.custom'), icon='PREFERENCES')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_rename_bones')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_weights')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_hierarchy')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_shapekeys')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_transforms')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_clean_objects')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_uvs')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'repair_model_specific')
+        if scope != 'SAFE':
+            col.separator()
+            col.label(text=t('ModelSettings.section.protection'), icon='LOCKED')
+            for prop in ('repair_preserve_ik', 'repair_preserve_fk', 'repair_preserve_constraints'):
+                col.prop(scene, prop)
 
-        col.separator()
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.active = context.scene.remove_zero_weight
-        row.prop(context.scene, 'keep_end_bones')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'keep_upper_chest')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'keep_twist_bones')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'fix_twist_bones')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'join_meshes')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'connect_bones')
-        if not Common.version_2_79_or_older():
-            row = col.row(align=True)
-            row.enabled = custom_options
-            row.prop(context.scene, 'fix_materials')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'combine_mats')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'remove_zero_weight')
-        col.separator()
-        row = col.row(align=True)
-        row.scale_y = 0.7
-        row.label(text=t('ModelSettings.warn.fbtFix1'), icon='INFO')
-        row = col.row(align=True)
-        row.scale_y = 0.7
-        row.label(text=t('ModelSettings.warn.fbtFix2'), icon='BLANK1')
-        row = col.row(align=True)
-        row.scale_y = 0.7
-        row.label(text=t('ModelSettings.warn.fbtFix3'), icon='BLANK1')
-        col.separator()
+        if options['materials'] or (route == 'LEGACY' and options['join_meshes']):
+            col.separator()
+            col.label(text=t('ModelSettings.section.geometry'), icon='MODIFIER')
+            if options['materials']:
+                col.prop(scene, 'repair_separate_mmd_overlays')
+                col.prop(scene, 'repair_remove_duplicate_shadows')
+            if route == 'LEGACY' and options['join_meshes']:
+                col.prop(scene, 'repair_apply_geometry_modifiers')
+
+        if scope == 'CUSTOM':
+            self.draw_custom(col, scene, route)
+
+    @staticmethod
+    def draw_custom(layout, scene, route):
+        """Expose detailed switches by data type and indicate when the protection path overrides them."""
+        layout.separator()
+        for group, items in (
+            ('skeleton', ('repair_rename_bones', 'repair_hierarchy', 'connect_bones', 'repair_weights',
+                          'remove_zero_weight', 'keep_end_bones', 'keep_upper_chest', 'keep_twist_bones',
+                          'fix_twist_bones')),
+            ('mesh', ('fix_materials', 'repair_uvs', 'repair_shapekeys', 'join_meshes', 'combine_mats')),
+            ('objects', ('repair_transforms', 'repair_clean_objects', 'repair_model_specific')),
+        ):
+            panel = layout.box().column(align=True)
+            panel.label(text=t('RepairModes.custom.' + group))
+            for prop in items:
+                row = panel.row()
+                if route == 'PROTECTED':
+                    row.enabled = prop in {'fix_materials', 'repair_uvs', 'repair_shapekeys',
+                                           'repair_hierarchy'}
+                if prop == 'keep_end_bones':
+                    row.enabled = row.enabled and scene.remove_zero_weight
+                row.prop(scene, prop)

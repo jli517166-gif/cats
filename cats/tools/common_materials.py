@@ -317,7 +317,7 @@ def _repair_flat_fbx_emission(material, shader):
     return True
 
 
-def repair_materials(mesh):
+def repair_materials(mesh, materials=None):
     """Repair display materials in place so imported shader graphs survive model repair.
 
     MMD and imported shader groups keep their engine output and transparency.
@@ -327,7 +327,8 @@ def repair_materials(mesh):
     """
     counts = {'mmd_kept': 0, 'mmd_restored': 0, 'metallic': 0, 'flat_emission': 0, 'opaque_alpha': 0}
     opacity = {}
-    materials = dict.fromkeys(slot.material for slot in mesh.material_slots if slot.material)
+    if materials is None:
+        materials = dict.fromkeys(slot.material for slot in mesh.material_slots if slot.material)
     for material in materials:
         tree = material.node_tree if material.use_nodes else None
         if tree is None:
