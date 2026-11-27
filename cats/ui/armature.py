@@ -193,6 +193,7 @@ class ModelSettings(bpy.types.Operator):
 
         row = col.row(align=True)
         row.prop(context.scene, 'repair_model_scope')
+        col.label(text=t('FixArmature.mmd.physics_policy'), icon='INFO')
         if scope == 'AXES':
             col.label(text=t('Scene.repair_model_scope.axes.desc'), icon='INFO')
             return
@@ -290,10 +291,6 @@ class ModelSettings(bpy.types.Operator):
         row = col.row(align=True)
         row.enabled = custom_options
         row.prop(context.scene, 'remove_zero_weight')
-        row = col.row(align=True)
-        row.enabled = custom_options
-        row.prop(context.scene, 'remove_rigidbodies_joints')
-
         col.separator()
         row = col.row(align=True)
         row.scale_y = 0.7

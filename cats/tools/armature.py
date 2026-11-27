@@ -322,7 +322,6 @@ def _repair_options_from_scene(scene):
         'connect_bones': True,
         'combine_mats': False,
         'remove_zero_weight': True,
-        'remove_rigidbodies_joints': True,
         'keep_end_bones': False,
         'keep_upper_chest': True,
         'keep_twist_bones': False,
@@ -334,21 +333,19 @@ def _repair_options_from_scene(scene):
             'join_meshes': False,
             'connect_bones': False,
             'remove_zero_weight': False,
-            'remove_rigidbodies_joints': False,
             'combine_mats': False,
         })
     elif scope == 'SIMPLE':
         # The reducer owns bone and weight changes. The regular full repair rewrites the
         # control graph and would erase the distinction between main and helper bones.
-        options.update({'join_meshes': False, 'connect_bones': False,
-                        'remove_zero_weight': False, 'remove_rigidbodies_joints': False})
+        options.update({'join_meshes': False, 'connect_bones': False, 'remove_zero_weight': False})
     elif scope in {'VRCHAT', 'VRM', 'ANIMATION'}:
         # The target workflows keep the source rig and morph layout. Unity
         # rest-skeleton changes belong to the FBX export copy.
         options.update(dict.fromkeys((
             'rename_bones', 'weights', 'hierarchy', 'shapekeys', 'transforms',
             'clean_objects', 'model_specific', 'join_meshes', 'connect_bones',
-            'remove_zero_weight', 'remove_rigidbodies_joints',
+            'remove_zero_weight',
         ), False))
         if scope == 'ANIMATION':
             options.update(uvs=False, materials=False)
@@ -360,7 +357,6 @@ def _repair_options_from_scene(scene):
             'clean_objects': False,
             'model_specific': False,
             'join_meshes': False,
-            'remove_rigidbodies_joints': False,
             'combine_mats': False,
         })
     elif scope == 'WEIGHTS':
@@ -374,7 +370,6 @@ def _repair_options_from_scene(scene):
             'model_specific': False,
             'join_meshes': False,
             'connect_bones': False,
-            'remove_rigidbodies_joints': False,
             'combine_mats': False,
         })
     elif scope == 'MATERIALS':
@@ -389,7 +384,6 @@ def _repair_options_from_scene(scene):
             'join_meshes': False,
             'connect_bones': False,
             'remove_zero_weight': False,
-            'remove_rigidbodies_joints': False,
         })
     elif scope == 'CLEANUP':
         options.update({
@@ -420,7 +414,6 @@ def _repair_options_from_scene(scene):
             'connect_bones': _scene_bool(scene, 'connect_bones', True),
             'combine_mats': _scene_bool(scene, 'combine_mats', False),
             'remove_zero_weight': _scene_bool(scene, 'remove_zero_weight', True),
-            'remove_rigidbodies_joints': _scene_bool(scene, 'remove_rigidbodies_joints', True),
             'keep_end_bones': _scene_bool(scene, 'keep_end_bones', False),
             'keep_upper_chest': _scene_bool(scene, 'keep_upper_chest', True),
             'keep_twist_bones': _scene_bool(scene, 'keep_twist_bones', False),
@@ -682,20 +675,11 @@ def _restore_animation_bindings(armature, meshes):
 def _repair_target_mode(operator, context, armature, meshes, options, saved_data, locked_axes):
     """Keep target-specific work out of the generic path that rewrites control bones and weights."""
     scope = options['scope']
-    if armature.mode == 'EDIT' or (scope == 'VRM' and armature.mode != 'OBJECT'):
-        operator.report({'WARNING'}, t('FixArmature.target.object_mode'))
-        return {'CANCELLED'}
     if scope == 'ANIMATION':
         restored = _restore_animation_bindings(armature, meshes)
         operator.report({'INFO'}, t('FixArmature.animation.result') % restored)
         return {'FINISHED'}
-    if not meshes:
-        operator.report({'WARNING'}, t('FixArmature.error.noMesh'))
-        return {'CANCELLED'}
     if scope == 'VRM':
-        if not hasattr(armature.data, 'vrm_addon_extension'):
-            operator.report({'WARNING'}, t('ConfigureVRMHumanoid.missing_addon'))
-            return {'CANCELLED'}
         status, counts = vrm_setup.configure_humanoid(armature)
         if status != {'FINISHED'}:
             return status
@@ -756,24 +740,42 @@ class FixArmature(bpy.types.Operator):
         saved_data = Common.SavedData()
 
         armature = Common.get_armature()
-        model_meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
+        model_meshes = [mesh for mesh in Common.get_meshes_objects(armature_name=armature.name, check=False)
+                        if not mmd_physics.is_physics_object(mesh)]
         repair_options = _repair_options_from_scene(context.scene)
         requested = repair_options['model_type']
         repair_options['model_type'], evidence = model_profile.resolve_profile(requested, armature, model_meshes)
         print('Model profile: %s -> %s (%s).' % (requested, repair_options['model_type'], evidence))
-        locked_axes = repair_options['model_type'] == 'FBX_XPS' and bone_axis_repair.has_authored_pose(armature)
-        if repair_options['scope'] in {'VRCHAT', 'VRM', 'ANIMATION'}:
-            return _repair_target_mode(
-                self, context, armature, model_meshes, repair_options, saved_data, locked_axes)
+        scope = repair_options['scope']
+        target_mode = scope in {'VRCHAT', 'VRM', 'ANIMATION'}
+        if target_mode and (armature.mode == 'EDIT' or (scope == 'VRM' and armature.mode != 'OBJECT')):
+            self.report({'WARNING'}, t('FixArmature.target.object_mode'))
+            return {'CANCELLED'}
+        if scope == 'VRM' and not hasattr(armature.data, 'vrm_addon_extension'):
+            self.report({'WARNING'}, t('ConfigureVRMHumanoid.missing_addon'))
+            return {'CANCELLED'}
         is_vrm = repair_options['model_type'] == 'VRM'
         loose_vrm_meshes = [
             mesh for mesh in Common.get_meshes_objects(mode=2, check=False)
             if mesh.parent is None and mesh.name.endswith(('.baked', '.baked0'))
             and not any(mod.type == 'ARMATURE' and mod.object is not None for mod in mesh.modifiers)
         ] if is_vrm and len(Common.get_armature_objects()) == 1 else []
-        if not model_meshes and not loose_vrm_meshes:
+        if not model_meshes and scope != 'ANIMATION' and (target_mode or not loose_vrm_meshes):
+            if target_mode:
+                self.report({'WARNING'}, t('FixArmature.error.noMesh'))
+                return {'CANCELLED'}
             Common.show_error(3.8, t('FixArmature.error.noMesh'))
             return {'CANCELLED'}
+
+        removed_physics = mmd_physics.remove_model_physics(context, armature)
+        locked_axes = repair_options['model_type'] == 'FBX_XPS' and bone_axis_repair.has_authored_pose(armature)
+        if target_mode:
+            result = _repair_target_mode(
+                self, context, armature, model_meshes, repair_options, saved_data, locked_axes)
+            if removed_physics and result == {'CANCELLED'}:
+                self.report({'WARNING'}, t('FixArmature.mmd.physics_only'))
+                return {'FINISHED'}
+            return result
 
         print('\nFixing Model:\n')
 
@@ -782,6 +784,9 @@ class FixArmature(bpy.types.Operator):
             if bone_axis_repair.has_authored_pose(armature):
                 print('Axis repair: 0 bones changed; the rig has constraints, animation or a pose.')
                 self.report({'WARNING'}, t('FixArmature.axes.protected'))
+                if removed_physics:
+                    self.report({'INFO'}, t('FixArmature.mmd.physics_only'))
+                    return {'FINISHED'}
                 return {'CANCELLED'}
             changed, tested = _align_repair_axes(armature, repair_options['model_type'])
             self.report({'INFO'}, t('FixArmature.axes.result') % (changed, tested))
@@ -803,12 +808,6 @@ class FixArmature(bpy.types.Operator):
             return result
         protection_kwargs = _repair_protection_kwargs(repair_options)
         wm = bpy.context.window_manager
-        bodies, joints = mmd_physics.model_physics(armature)
-        if repair_options['clean_objects'] and repair_options['remove_rigidbodies_joints']:
-            mmd_physics.remove_physics(bodies, joints)
-            bodies, joints = (), ()
-        elif bodies or joints:
-            print('Retained %d MMD rigid body object(s) and %d joint object(s).' % (len(bodies), len(joints)))
         armature = Common.set_default_stage()
 
         # Remember the hierarchy as it is now: deleted helper bones (the MMD "D"/dummy twins) take
@@ -1046,8 +1045,7 @@ class FixArmature(bpy.types.Operator):
 
         # Remove empty mmd object and unused objects
         if repair_options['clean_objects']:
-            if not (bodies or joints):
-                Common.remove_empty()
+            Common.remove_empty()
             Common.remove_unused_objects()
 
         # Fix VRM meshes being outside of the armature
@@ -1520,7 +1518,6 @@ class FixArmature(bpy.types.Operator):
 
         protected_control_bones = Common.get_ik_fk_control_bone_names(armature, **protection_kwargs)
         protected_control_parents = Common.snapshot_bone_parenting(armature, protected_control_bones)
-        protected_control_bones.update(mmd_physics.bound_bones(armature, bodies))
 
         # Disconnect before reparenting so Blender cannot snap heads to old tails.
         # The original roll is part of the rig's local rotation frame.
@@ -2032,7 +2029,7 @@ class FixArmature(bpy.types.Operator):
             Common.remove_unused_vertex_groups()
 
             # Zero weight bones should be deleted
-            Common.delete_zero_weight(protected_names=mmd_physics.bound_bones(armature, bodies), **protection_kwargs)
+            Common.delete_zero_weight(**protection_kwargs)
             Common.restore_bone_parenting(armature, protected_control_parents)
 
         if repair_options['weights'] or repair_options['hierarchy']:
