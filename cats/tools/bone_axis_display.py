@@ -6,7 +6,7 @@ from operator import attrgetter
 import bpy
 from mathutils import Vector
 
-from . import bone_axis_repair
+from . import bone_axis_repair, common as Common
 
 
 _SHAPE_TAG = 'cats_visual_bone_axis'
@@ -31,6 +31,94 @@ def _finger_ends(named):
             if direction.length < 1e-5 or direction.normalized().dot(incoming.normalized()) < .5:
                 direction = incoming * .75
             yield tip.name, direction
+
+
+def _numbered_peer_series(bones):
+    """Require consecutive leaf peers on one parent so separate branches cannot masquerade as a ribbon."""
+    parents = {bone.parent.name for bone in bones if bone.parent}
+    groups = {}
+    for bone in bones:
+        match = bone_axis_repair._NUMBERED_HELPER.fullmatch(bone.name)
+        if match and bone.use_deform and bone.parent and bone.name not in parents:
+            key = bone.parent.name, match[1].casefold()
+            groups.setdefault(key, []).append((int(match[2]), bone))
+    for members in groups.values():
+        members.sort(key=lambda item: item[0])
+        if len(members) < 3 or any(b[0] != a[0] + 1 for a, b in zip(members, members[1:])):
+            continue
+        series = [bone for _, bone in members]
+        steps = [b.head_local - a.head_local for a, b in zip(series, series[1:])]
+        if min(step.length for step in steps) < 1e-5:
+            continue
+        if max(step.length for step in steps) > min(step.length for step in steps) * 4:
+            continue
+        if any(step.normalized().dot(steps[0].normalized()) < .95 for step in steps[1:]):
+            continue
+        yield series, [*steps, steps[-1].copy()]
+
+
+def _skin_axis_support(armature, directions):
+    """Use skin variance to distinguish a longitudinal ribbon from parallel hair roots numbered across its width."""
+    # One pass through each mesh avoids scanning every vertex once per helper.
+    samples = {name: [] for name in directions}
+    inverse = armature.matrix_world.inverted()
+    visited = 0
+    for mesh in Common.get_meshes_objects(armature_name=armature.name, check=False):
+        groups = {group.index: group.name for group in mesh.vertex_groups if group.name in directions}
+        if not groups:
+            continue
+        transform = inverse @ mesh.matrix_world
+        for vertex in mesh.data.vertices:
+            entries = [(entry, groups[entry.group]) for entry in vertex.groups
+                       if entry.group in groups and entry.weight > 1e-5]
+            if not entries:
+                continue
+            point = transform @ vertex.co
+            visited += 1
+            for entry, name in entries:
+                samples[name].append((point, entry.weight))
+    supported = {}
+    for name, points in samples.items():
+        if len(points) < 3:
+            continue
+        weight = sum(value for _, value in points)
+        centre = sum((point * value for point, value in points), Vector()) / weight
+        axis = directions[name].normalized()
+        total = sum(value * (point - centre).length_squared for point, value in points)
+        along = sum(value * (point - centre).dot(axis) ** 2 for point, value in points)
+        # A broad or nearly point-like region supplies no reliable display axis.
+        if total > weight * directions[name].length_squared * 1e-4 and along >= total * .9:
+            supported[name] = centre
+    print('Bone display skin support: checked %d weighted vertex sample(s), supported %d/%d peer axis(es).'
+          % (visited, len(supported), len(directions)))
+    return supported
+
+
+def _peer_display_targets(armature):
+    """Draw a corroborated peer ribbon as a chain without reparenting its independently bound joints."""
+    series = list(_numbered_peer_series(armature.data.bones))
+    if not series:
+        return {}
+    directions = {bone.name: step for members, steps in series for bone, step in zip(members, steps)}
+    support = _skin_axis_support(armature, directions)
+    targets, accepted = {}, 0
+    for members, steps in series:
+        if any(bone.name not in support for bone in members):
+            continue
+        centres = [support[bone.name] for bone in members]
+        valid = True
+        for first, second, step in zip(centres, centres[1:], steps):
+            delta = second - first
+            if (delta.length < step.length * .25 or delta.length > step.length * 4
+                    or delta.normalized().dot(step.normalized()) < .9):
+                valid = False
+                break
+        if valid:
+            targets.update((bone.name, step) for bone, step in zip(members, steps))
+            accepted += 1
+    print('Bone display peer series: accepted %d/%d family(s), %d bone(s); changed 0 parent links.'
+          % (accepted, len(series), len(targets)))
+    return targets
 
 
 def _display_targets(bones):
@@ -97,6 +185,9 @@ def _restore_settings(pose, armature):
 def update(armature, clear=False):
     """Keep authored custom shapes and revert only shapes owned by this display mode."""
     targets = {} if clear else _display_targets(armature.data.bones)
+    if not clear:
+        for name, direction in _peer_display_targets(armature).items():
+            targets.setdefault(name, direction)
     changed = checked = protected = restored = legacy = 0
     shape = None
     for pose in armature.pose.bones:
@@ -124,7 +215,10 @@ def update(armature, clear=False):
             continue
         bone = pose.bone
         rest = bone.tail_local - bone.head_local
-        if rest.normalized().dot(direction.normalized()) >= _THRESHOLD:
+        # Importers also assign arbitrary display lengths. An aligned ten-unit
+        # bone spanning a one-unit joint must not bypass visual normalization.
+        regular_length = direction.length * .5 <= rest.length <= direction.length * 2
+        if not ours and rest.normalized().dot(direction.normalized()) >= _THRESHOLD and regular_length:
             continue
         local = bone.matrix_local.to_quaternion().inverted() @ direction.normalized()
         if shape is None:

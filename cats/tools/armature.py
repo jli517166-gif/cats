@@ -702,6 +702,18 @@ def _restore_animation_bindings(armature, meshes):
     return restored
 
 
+def _restore_helper_attachments(armature, snapshot, profile):
+    """Use spatial reattachment only for MMD's duplicated joints; detached game weapons may rest beside a foot."""
+    restored = Common.restore_orphan_bone_parents(armature, snapshot)
+    if profile == 'MMD':
+        Common.attach_aux_bones_to_nearest_joint(armature)
+    else:
+        bones = armature.data.edit_bones if armature.mode == 'EDIT' else armature.data.bones
+        parented = sum(bone.parent is not None for bone in bones)
+        print('Kept %d parent link(s) on %s; skipped spatial helper reattachment.' % (parented, profile))
+    return restored
+
+
 def _names_only(options):
     """Prevent a rename-only custom selection from entering the legacy armature pipeline."""
     return options['scope'] == 'NAMES' or (
@@ -2135,10 +2147,7 @@ class FixArmature(bpy.types.Operator):
         # closest - often one joint too high. Put them back on the joint their parent represented,
         # otherwise accessories (leg ties, bags, bells, ...) no longer follow the knee/chest.
         if repair_options['armature_pipeline']:
-            Common.restore_orphan_bone_parents(armature, bone_hierarchy)
-            # A deform helper that sits exactly on a joint (MMD's ankle helper is a child of the
-            # *knee* helper, 40 cm away) is hung off that joint, so it really follows the foot.
-            Common.attach_aux_bones_to_nearest_joint(armature)
+            _restore_helper_attachments(armature, bone_hierarchy, repair_options['model_type'])
             # Both passes above re-attach *any* bone whose parent was deleted, standard chain bones
             # included (Neck ended up under a spine helper on MMD models). The standard chain wins,
             # so it is put in order one final time.
