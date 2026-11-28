@@ -21,7 +21,7 @@ _ROUTE_EFFECTS = {
     'SURFACE': ('surface', 'keep_rig', 'keep_physics'),
     'VRCHAT': ('vrchat', 'keep_rig', 'binding', 'surface'),
     'VRM': ('vrm', 'keep_rig', 'binding', 'surface'),
-    'ANIMATION': ('binding', 'keep_rig'),
+    'ANIMATION': ('binding', 'keep_source_rig'),
     'AXES': ('axes', 'axes_guard'),
     'DISPLAY_AXES': ('display_axes',),
     'SIMPLE': ('merge_weights', 'drop_controls', 'surface'),
@@ -34,6 +34,8 @@ def repair_effects(scene):
     options = _repair_options_from_scene(scene)
     route = repair_route(options)
     effects = list(_ROUTE_EFFECTS.get(route, ()))
+    if route == 'ANIMATION' and scene.repair_generate_animation_controls:
+        effects.append('generate_controls')
     if route == 'PROTECTED':
         if options['materials']:
             effects.append('surface')

@@ -1,4 +1,5 @@
 import bpy
+import json
 
 from .. import globs
 from .main import ToolPanel
@@ -131,6 +132,10 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
             col.prop(context.scene, 'repair_clear_axis_display')
         elif context.scene.repair_model_scope == 'VRM':
             col.prop(context.scene, 'repair_clear_vrm_physics')
+        if context.scene.repair_model_scope not in {'NAMES', 'SURFACE', 'DISPLAY_AXES'}:
+            col.prop(context.scene, 'repair_blender_bone_display')
+        if context.scene.repair_model_scope == 'ANIMATION':
+            col.prop(context.scene, 'repair_generate_animation_controls')
         split = col.row(align=True)
         row = split.row(align=True)
         row.scale_y = 1.5
@@ -142,6 +147,21 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
         if armature_obj and context.scene.repair_model_scope == 'VRCHAT':
             export = col.operator(Importer.ExportModel.bl_idname, text=t('ExportModel.vrchat.label'), icon='EXPORT')
             export.vrchat_armature = armature_obj.name
+
+        if armature_obj and (context.scene.repair_model_scope == 'ANIMATION'
+                             or 'cats_animation_controls' in armature_obj):
+            controls = col.box()
+            controls.label(text=t('AnimationControls.pose_hint'))
+            controls.operator('cats_armature.generate_controls', icon='CONSTRAINT_BONE')
+            if 'cats_animation_controls' in armature_obj:
+                manifest = json.loads(armature_obj['cats_animation_controls'])
+                for key in manifest['limbs']:
+                    row = controls.row(align=True)
+                    row.label(text=t('AnimationControls.' + key))
+                    for mode in ('FK', 'IK'):
+                        button = row.operator('cats_armature.switch_limb', text=mode)
+                        button.limb, button.mode = key, mode
+                controls.operator('cats_armature.remove_controls', icon='X')
 
         col.separator()
         col.separator()
@@ -200,6 +220,10 @@ class ModelSettings(bpy.types.Operator):
         scope = scene.repair_model_scope
         if scope == 'DISPLAY_AXES':
             col.prop(scene, 'repair_clear_axis_display')
+            return
+        if scope == 'ANIMATION':
+            col.prop(scene, 'repair_generate_animation_controls')
+            col.prop(scene, 'repair_blender_bone_display')
             return
         if scope in {'TARGETED', 'NAMES', 'SURFACE', 'ANIMATION'}:
             return

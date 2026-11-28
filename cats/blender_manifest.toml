@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "cats_blender_plugin"
-version = "5.0.21"
+version = "5.0.22"
 name = "Fork of CATS for Blender 5.2 and 5.3"
 tagline = "CATS model repair and export tools"
 maintainer = "CATS contributors and Blender 5.2 fork contributors"

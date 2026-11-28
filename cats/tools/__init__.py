@@ -2,8 +2,10 @@ if "bpy" not in locals():
     # print('STARTUP TOOLS!!')
     import bpy
     from . import register
+    from . import animation_controls
     from . import armature
     from . import bone_axis_repair
+    from . import bone_axis_display
     from . import armature_bones
     from . import armature_manual
     from . import armature_custom
@@ -29,9 +31,12 @@ else:
     # print('RELOAD TOOLS!!')
     import importlib
     importlib.reload(register)  # Has to be first
+    importlib.reload(translations)
     # Blender reloads the package when a ZIP is replaced in a running editor.
     # The repair operator must see the updated axis module before it is registered.
     importlib.reload(bone_axis_repair)
+    importlib.reload(bone_axis_display)
+    importlib.reload(animation_controls)
     importlib.reload(armature)
     importlib.reload(armature_bones)
     importlib.reload(armature_manual)
@@ -52,6 +57,5 @@ else:
     importlib.reload(shapekey)
     # REMOVED: importlib.reload(supporter)
     importlib.reload(translate)
-    importlib.reload(translations)
     importlib.reload(viseme)
 

@@ -115,6 +115,18 @@ def register():
         default=False,
     )
 
+    Scene.repair_blender_bone_display = BoolProperty(
+        name=t('Scene.repair_blender_bone_display.label'),
+        description=t('Scene.repair_blender_bone_display.desc'),
+        default=True,
+    )
+
+    Scene.repair_generate_animation_controls = BoolProperty(
+        name=t('Scene.repair_generate_animation_controls.label'),
+        description=t('Scene.repair_generate_animation_controls.desc'),
+        default=True,
+    )
+
     Scene.repair_clear_vrm_physics = BoolProperty(
         name=t('Scene.repair_clear_vrm_physics.label'),
         description=t('Scene.repair_clear_vrm_physics.desc'),

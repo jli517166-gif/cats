@@ -120,7 +120,7 @@ def main():
     sys.path.insert(0, source)
     assert bpy.ops.preferences.addon_enable(module='bl_ext.user_default.mmd_tools') == {'FINISHED'}
     assert bpy.ops.preferences.addon_enable(module=addon) == {'FINISHED'}
-    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 21)
+    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 22)
     check_picker(addon)
     check_surface(addon, Path(path))
 

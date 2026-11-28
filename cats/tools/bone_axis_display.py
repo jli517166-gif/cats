@@ -15,6 +15,24 @@ _VISIBILITY_TAG = 'cats_visual_shape_visibility'
 _THRESHOLD = 0.8660254
 
 
+def _finger_ends(named):
+    """Continue anatomical finger joints because imported leaf axes and synthetic end markers can point sideways."""
+    for side in ('L', 'R'):
+        for finger, first in bone_axis_repair._FINGERS:
+            middle = named.get('%s%d_%s' % (finger, first + 1, side))
+            tip = named.get('%s%d_%s' % (finger, first + 2, side))
+            if middle is None or tip is None or tip.parent != middle:
+                continue
+            incoming = tip.head_local - middle.head_local
+            if incoming.length < 1e-5:
+                continue
+            end = next((child for child in tip.children if child.name == tip.name + '_end'), None)
+            direction = end.head_local - tip.head_local if end else incoming * .75
+            if direction.length < 1e-5 or direction.normalized().dot(incoming.normalized()) < .5:
+                direction = incoming * .75
+            yield tip.name, direction
+
+
 def _display_targets(bones):
     """Favor named joints and sequential accessories so nearby branches cannot choose an axis."""
     head = attrgetter('head_local')
@@ -23,6 +41,7 @@ def _display_targets(bones):
                for bone, point, _ in bone_axis_repair._joint_targets(named, head)}
     for bone, direction, _ in bone_axis_repair._numbered_directions(bones, bones.keys(), head):
         targets.setdefault(bone.name, direction)
+    targets.update(_finger_ends(named))
     for bone in bones:
         if len(bone.children) == 1 and not bone.children[0].name.endswith(('_end', '+')):
             targets.setdefault(bone.name, head(bone.children[0]) - head(bone))

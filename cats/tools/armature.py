@@ -756,6 +756,9 @@ def _repair_target_mode(operator, context, armature, meshes, options, saved_data
     scope = options['scope']
     if scope == 'ANIMATION':
         restored = _restore_animation_bindings(armature, meshes)
+        if context.scene.repair_generate_animation_controls:
+            from .animation_controls import generate
+            generate(armature)
         operator.report({'INFO'}, t('FixArmature.animation.result') % restored)
         return {'FINISHED'}
     if scope == 'VRM':
@@ -803,6 +806,34 @@ class FixArmature(bpy.types.Operator):
         return True
 
     def execute(self, context):
+        """Run display post-processing after every successful game-rig repair so preserved bind axes stay usable."""
+        armature = Common.get_armature()
+        options = _repair_options_from_scene(context.scene)
+        if ('cats_animation_controls' in armature and
+                (options['scope'] == 'SIMPLE' or repair_route(options) == 'LEGACY')):
+            # Destructive conversion presets own control removal. Leaving the
+            # generator manifest after their bone deletions creates stale UI
+            # handles and dangling switch targets on the next mode change.
+            from .animation_controls import remove
+            remove(armature)
+        meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
+        profile = model_profile.resolve_profile(options['model_type'], armature, meshes)[0]
+        result = self._execute_repair(context)
+        if (result == {'FINISHED'} and profile == 'FBX_XPS'
+                and options['scope'] not in {'NAMES', 'SURFACE', 'DISPLAY_AXES'}
+                and context.scene.repair_blender_bone_display):
+            armature = Common.get_armature()
+            Common.set_active(armature)
+            if armature.mode == 'EDIT':
+                Common.switch('OBJECT')
+            changed, checked = bone_axis_display.update(armature)
+            print('Automatic game-rig display: aligned %d/%d bone shape(s).' % (changed, checked))
+            if changed:
+                Common.switch('POSE')
+        return result
+
+    def _execute_repair(self, context):
+        """Keep preset execution intact while the public entry owns shared display completion."""
         # Todo: Remove this
         # armature = Common.get_armature()
         # Common.switch('EDIT')
