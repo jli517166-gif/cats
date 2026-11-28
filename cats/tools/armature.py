@@ -518,7 +518,11 @@ def _align_repair_axes(armature, model_type):
 
 
 def _finish_repair_axes(armature, options, locked_axes, *, automatic_only=False):
-    """Apply the same imported-rig axis pass regardless of the selected repair scope."""
+    """Respect local repair boundaries before applying the shared imported-rig axis pass."""
+    if automatic_only and not repair_allows_automatic_axes(options):
+        print('Kept %d bind frame(s); %s is a local repair without axis changes.' %
+              (len(armature.data.bones), options['scope']))
+        return
     profile = options['model_type']
     if profile == 'FBX_XPS':
         if locked_axes or bone_axis_repair.has_authored_pose(armature):
@@ -726,16 +730,84 @@ def _names_only(options):
     )
 
 
+def _custom_components_only(options):
+    """Keep names, UV and material selections out of conversion because combining local fixes must not rebuild a rig."""
+    return options['scope'] == 'CUSTOM' and not any(options[key] for key in (
+        'weights', 'hierarchy', 'shapekeys', 'transforms', 'clean_objects', 'model_specific',
+        'join_meshes', 'connect_bones', 'remove_zero_weight', 'combine_mats',
+        'separate_mmd_overlays', 'remove_duplicate_shadows', 'apply_geometry_modifiers',
+    ))
+
+
 def repair_route(options):
     """Share preset precedence with the panel so visible effects match the execution path."""
     scope = options['scope']
     if _names_only(options):
         return 'NAMES'
+    if _custom_components_only(options):
+        return 'COMPONENTS'
     if scope in {'TARGETED', 'SURFACE', 'VRCHAT', 'VRM', 'ANIMATION', 'AXES', 'DISPLAY_AXES', 'SIMPLE'}:
         return scope
     if options['preserve_ik'] or options['preserve_fk'] or options['preserve_constraints']:
         return 'PROTECTED'
     return 'LEGACY'
+
+
+def repair_allows_automatic_axes(options):
+    """Share axis/display eligibility with the UI so local component repairs cannot acquire extra rig edits."""
+    route = repair_route(options)
+    return route not in {'NAMES', 'SURFACE', 'DISPLAY_AXES', 'COMPONENTS'} and (
+        options['armature_pipeline'] or route in {'VRCHAT', 'VRM', 'ANIMATION', 'AXES'})
+
+
+def _unlock_repair_transforms(armature, options):
+    """Unlock only conversion rigs; material and cleanup requests must retain an animator's channel locks."""
+    if not options['armature_pipeline']:
+        print('Kept object and pose locks on %d bone(s) during %s repair.' %
+              (len(armature.pose.bones), options['scope']))
+        return 0
+    changed = 0
+    for owner in (armature, *armature.pose.bones):
+        for prop in ('lock_location', 'lock_rotation', 'lock_scale'):
+            channels = getattr(owner, prop)
+            changed += sum(channels)
+            setattr(owner, prop, (False, False, False))
+    print('Unlocked %d transform channel(s) for %s rig conversion.' % (changed, options['scope']))
+    return changed
+
+
+def _prepare_conversion_bone_display(armature, options):
+    """Preserve local-repair controller visibility because hiding custom shapes makes usable IK/FK handles disappear."""
+    if not options['armature_pipeline']:
+        print('Kept bone display settings on %d bone(s) during %s repair.' %
+              (len(armature.data.bones), options['scope']))
+        return
+    if version_2_79_or_older():
+        armature.data.draw_type = 'OCTAHEDRAL'
+        armature.draw_type = 'WIRE'
+        armature.show_x_ray = True
+        armature.layers[0] = True
+    else:
+        armature.data.display_type = 'OCTAHEDRAL'
+        if armature.display_type == 'WIRE':
+            armature.display_type = 'SOLID'
+        armature.show_in_front = True
+    armature.data.show_bone_custom_shapes = False
+    print('Prepared conversion bone display on %d bone(s).' % len(armature.data.bones))
+
+
+def _repair_selected_components(operator, armature, meshes, options):
+    """Honor each local checkbox without adding bindings, deleting physics or changing animation controls."""
+    if (options['materials'] or options['uvs']) and not meshes:
+        operator.report({'WARNING'}, t('FixArmature.error.noMesh'))
+        return {'CANCELLED'}
+    renamed = selective_repair.repair_verified_names(armature, meshes, keep_authored_vrm=True) if options['rename_bones'] else 0
+    uvs = selective_repair.repair_invalid_uvs(meshes) if options['uvs'] else 0
+    materials = selective_repair.repair_verified_materials(meshes) if options['materials'] else 0
+    print('Selected components: renamed %d joint(s), repaired %d UV component(s), %d material input(s); kept %d bone(s).'
+          % (renamed, uvs, materials, len(armature.data.bones)))
+    operator.report({'INFO'}, t('FixArmature.components.result') % (renamed, uvs, materials))
+    return {'FINISHED'}
 
 
 def _repair_selected_defects(operator, context, armature, meshes, route):
@@ -821,8 +893,9 @@ class FixArmature(bpy.types.Operator):
         """Run display post-processing after every successful game-rig repair so preserved bind axes stay usable."""
         armature = Common.get_armature()
         options = _repair_options_from_scene(context.scene)
+        route = repair_route(options)
         if ('cats_animation_controls' in armature and
-                (options['scope'] == 'SIMPLE' or repair_route(options) == 'LEGACY')):
+                (options['scope'] == 'SIMPLE' or (route == 'LEGACY' and options['armature_pipeline']))):
             # Destructive conversion presets own control removal. Leaving the
             # generator manifest after their bone deletions creates stale UI
             # handles and dangling switch targets on the next mode change.
@@ -832,7 +905,7 @@ class FixArmature(bpy.types.Operator):
         profile = model_profile.resolve_profile(options['model_type'], armature, meshes)[0]
         result = self._execute_repair(context)
         if (result == {'FINISHED'} and profile == 'FBX_XPS'
-                and options['scope'] not in {'NAMES', 'SURFACE', 'DISPLAY_AXES'}
+                and repair_allows_automatic_axes(options)
                 and context.scene.repair_blender_bone_display):
             armature = Common.get_armature()
             Common.set_active(armature)
@@ -871,6 +944,11 @@ class FixArmature(bpy.types.Operator):
         scope = repair_options['scope']
         route = repair_route(repair_options)
         print('Repair mode: %s; execution path: %s.' % (scope, route))
+        if route == 'COMPONENTS':
+            if armature.mode == 'EDIT':
+                self.report({'WARNING'}, t('FixArmature.target.object_mode'))
+                return {'CANCELLED'}
+            return _repair_selected_components(self, armature, model_meshes, repair_options)
         if route == 'DISPLAY_AXES':
             if armature.mode == 'EDIT':
                 self.report({'WARNING'}, t('FixArmature.target.object_mode'))
@@ -1092,14 +1170,8 @@ class FixArmature(bpy.types.Operator):
             except (AttributeError, TypeError):
                 pass
 
+        _prepare_conversion_bone_display(armature, repair_options)
         if version_2_79_or_older():
-            # Set better bone view
-            armature.data.draw_type = 'OCTAHEDRAL'
-            armature.draw_type = 'WIRE'
-            armature.show_x_ray = True
-            armature.data.show_bone_custom_shapes = False
-            armature.layers[0] = True
-
             # Disable backface culling
             try:
                 area = next(area for area in bpy.context.screen.areas if area.type == 'VIEW_3D')
@@ -1108,19 +1180,6 @@ class FixArmature(bpy.types.Operator):
             except (AttributeError, StopIteration, TypeError):
                 pass
         else:
-            armature.data.display_type = 'OCTAHEDRAL'
-            # IMPORTANT: mmd_tools installs a compatibility alias that maps
-            # Object.draw_type onto Object.display_type, so `hasattr(obj, 'draw_type')`
-            # is True even on Blender 5.x. Writing the legacy 'WIRE' value therefore
-            # sets Object.display_type = 'WIRE', which draws the armature as wireframe
-            # and makes all bones disappear from the 3D view (they stay in the bone
-            # list). On Blender 2.80+ the armature must keep a solid display.
-            if version_2_79_or_older() and hasattr(armature, 'draw_type'):
-                armature.draw_type = 'WIRE'
-            elif getattr(armature, 'display_type', None) == 'WIRE':
-                armature.display_type = 'SOLID'
-            armature.show_in_front = True
-            armature.data.show_bone_custom_shapes = False
             # context.space_data.overlay.show_transparent_bones = True
             if view_area:
                 try:
@@ -1170,23 +1229,7 @@ class FixArmature(bpy.types.Operator):
                 if not in_layer and hasattr(bpy.context.scene, 'layers'):
                     Common.delete(child)
 
-        # Unlock all transforms
-        for i in range(0, 3):
-            armature.lock_location[i] = False
-            armature.lock_rotation[i] = False
-            armature.lock_scale[i] = False
-
-        # Unlock all bone transforms
-        for bone in armature.pose.bones:
-            bone.lock_location[0] = False
-            bone.lock_location[1] = False
-            bone.lock_location[2] = False
-            bone.lock_rotation[0] = False
-            bone.lock_rotation[1] = False
-            bone.lock_rotation[2] = False
-            bone.lock_scale[0] = False
-            bone.lock_scale[1] = False
-            bone.lock_scale[2] = False
+        _unlock_repair_transforms(armature, repair_options)
 
         # Remove empty mmd object and unused objects
         if repair_options['clean_objects']:

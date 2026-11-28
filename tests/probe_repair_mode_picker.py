@@ -43,7 +43,7 @@ def check_picker(addon):
     assert not {'convert_rig', 'merge_meshes'}.intersection(menu.repair_effects(scene))
     scene.repair_preserve_ik = False
     scene.repair_model_scope = 'MATERIALS'
-    assert 'possible_axes' in menu.repair_effects(scene)
+    assert 'keep_rig' in menu.repair_effects(scene) and 'possible_axes' not in menu.repair_effects(scene)
     scene.repair_model_scope = 'SURFACE'
     assert set(menu.repair_effects(scene)) == {'surface', 'keep_rig', 'keep_physics'}
     scene.repair_model_scope = 'DISPLAY_AXES'
@@ -120,7 +120,7 @@ def main():
     sys.path.insert(0, source)
     assert bpy.ops.preferences.addon_enable(module='bl_ext.user_default.mmd_tools') == {'FINISHED'}
     assert bpy.ops.preferences.addon_enable(module=addon) == {'FINISHED'}
-    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 23)
+    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 24)
     check_picker(addon)
     check_surface(addon, Path(path))
 

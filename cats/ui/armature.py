@@ -1,5 +1,6 @@
 import bpy
 import json
+from ..tools.armature import _repair_options_from_scene, repair_allows_automatic_axes
 
 from .. import globs
 from .main import ToolPanel
@@ -132,7 +133,7 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
             col.prop(context.scene, 'repair_clear_axis_display')
         elif context.scene.repair_model_scope == 'VRM':
             col.prop(context.scene, 'repair_clear_vrm_physics')
-        if context.scene.repair_model_scope not in {'NAMES', 'SURFACE', 'DISPLAY_AXES'}:
+        if repair_allows_automatic_axes(_repair_options_from_scene(context.scene)):
             col.prop(context.scene, 'repair_blender_bone_display')
         if context.scene.repair_model_scope == 'ANIMATION':
             col.prop(context.scene, 'repair_generate_animation_controls')

@@ -2,7 +2,7 @@
 
 import bpy
 
-from ..tools.armature import _repair_options_from_scene, repair_route
+from ..tools.armature import _repair_options_from_scene, repair_allows_automatic_axes, repair_route
 from ..tools.register import register_wrap
 from ..tools.translations import t
 
@@ -34,6 +34,14 @@ def repair_effects(scene):
     options = _repair_options_from_scene(scene)
     route = repair_route(options)
     effects = list(_ROUTE_EFFECTS.get(route, ()))
+    if route == 'COMPONENTS':
+        effects.extend(('keep_rig', 'keep_physics'))
+        if options['rename_bones']:
+            effects.append('names')
+        if options['uvs']:
+            effects.append('uvs')
+        if options['materials']:
+            effects.append('materials')
     if route == 'ANIMATION' and scene.repair_generate_animation_controls:
         effects.append('generate_controls')
     if route == 'PROTECTED':
@@ -53,7 +61,9 @@ def repair_effects(scene):
             effects.append('shape_cleanup')
         if options['clean_objects']:
             effects.append('cleanup')
-    if route not in {'NAMES', 'SURFACE', 'TARGETED', 'ANIMATION', 'AXES', 'DISPLAY_AXES'}:
+        if not options['armature_pipeline']:
+            effects.append('keep_rig')
+    if repair_allows_automatic_axes(options) and route not in {'TARGETED', 'ANIMATION', 'AXES'}:
         effects.append('possible_axes')
     if (route == 'LEGACY' and options['join_meshes']) or (
             route == 'SIMPLE' and options['simple_join_meshes']):
@@ -62,7 +72,7 @@ def repair_effects(scene):
             options['materials'] and any(options[key] for key in (
                 'remove_duplicate_shadows', 'separate_mmd_overlays'))):
         effects.append('geometry')
-    if route not in {'NAMES', 'SURFACE', 'DISPLAY_AXES'}:
+    if route not in {'NAMES', 'SURFACE', 'DISPLAY_AXES', 'COMPONENTS'}:
         effects.append('mmd_physics')
     if options['scope'] == 'CLEANUP' or (options['scope'] == 'FULL' and route == 'LEGACY') or (
             route == 'VRM' and scene.repair_clear_vrm_physics):

@@ -29,7 +29,7 @@ bl_info = {
     'author': 'GiveMeAllYourCats, CATS contributors, Blender 5.2 fork contributors',
     'location': 'View 3D > Tool Shelf > CATS',
     'description': 'Fork of CATS for Blender 5.2 LTS - import and optimize VRChat models',
-    'version': (5, 0, 23),
+    'version': (5, 0, 24),
     'blender': (5, 2, 0),
     'wiki_url': '',
     'tracker_url': '',
