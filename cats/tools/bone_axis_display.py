@@ -1,5 +1,6 @@
 """Draw Blender-friendly bones without changing the rest frames used by exported avatars."""
 
+import json
 from operator import attrgetter
 
 import bpy
@@ -9,6 +10,8 @@ from . import bone_axis_repair
 
 
 _SHAPE_TAG = 'cats_visual_bone_axis'
+_SETTINGS_TAG = 'cats_visual_bone_settings'
+_VISIBILITY_TAG = 'cats_visual_shape_visibility'
 _THRESHOLD = 0.8660254
 
 
@@ -46,10 +49,36 @@ def _octahedron():
     return obj
 
 
+def _save_settings(pose):
+    """Persist the first settings snapshot so repeated runs and .blend reloads remain reversible."""
+    pose[_SETTINGS_TAG] = json.dumps({
+        'transform': pose.custom_shape_transform.name if pose.custom_shape_transform else '',
+        'bone_size': pose.use_custom_shape_bone_size,
+        'scale': tuple(pose.custom_shape_scale_xyz),
+        'rotation': tuple(pose.custom_shape_rotation_euler),
+        'translation': tuple(pose.custom_shape_translation),
+    })
+
+
+def _restore_settings(pose, armature):
+    """Restore dormant controller settings because assigning another shape later reuses them."""
+    saved = json.loads(pose[_SETTINGS_TAG])
+    target = armature.pose.bones.get(saved['transform'])
+    pose.custom_shape_transform = target
+    pose.use_custom_shape_bone_size = saved['bone_size']
+    pose.custom_shape_scale_xyz = saved['scale']
+    pose.custom_shape_rotation_euler = saved['rotation']
+    pose.custom_shape_translation = saved['translation']
+    del pose[_SETTINGS_TAG]
+    if saved['transform'] and target is None:
+        print('Bone display restore: missing original transform bone %s for %s.'
+              % (saved['transform'], pose.name))
+
+
 def update(armature, clear=False):
     """Keep authored custom shapes and revert only shapes owned by this display mode."""
     targets = {} if clear else _display_targets(armature.data.bones)
-    changed = checked = protected = 0
+    changed = checked = protected = restored = legacy = 0
     shape = None
     for pose in armature.pose.bones:
         previous = pose.custom_shape
@@ -57,7 +86,15 @@ def update(armature, clear=False):
         if clear:
             if ours:
                 pose.custom_shape = None
+                if _SETTINGS_TAG in pose:
+                    _restore_settings(pose, armature)
+                    restored += 1
+                else:
+                    legacy += 1
                 changed += 1
+            elif _SETTINGS_TAG in pose:
+                # A user-assigned replacement shape owns its current settings.
+                del pose[_SETTINGS_TAG]
             continue
         direction = targets.get(pose.name)
         if direction is None or direction.length < 1e-5:
@@ -73,6 +110,8 @@ def update(armature, clear=False):
         local = bone.matrix_local.to_quaternion().inverted() @ direction.normalized()
         if shape is None:
             shape = _octahedron()
+        if not ours:
+            _save_settings(pose)
         pose.custom_shape = shape
         pose.custom_shape_transform = None
         pose.use_custom_shape_bone_size = False
@@ -81,7 +120,15 @@ def update(armature, clear=False):
         pose.custom_shape_translation = (0, 0, 0)
         changed += 1
     if changed and not clear:
+        if _VISIBILITY_TAG not in armature.data:
+            armature.data[_VISIBILITY_TAG] = armature.data.show_bone_custom_shapes
         armature.data.show_bone_custom_shapes = True
+    if clear:
+        if _VISIBILITY_TAG in armature.data:
+            armature.data.show_bone_custom_shapes = armature.data[_VISIBILITY_TAG]
+            del armature.data[_VISIBILITY_TAG]
+        print('Restored %d bone display setting(s); %d legacy shape(s) had no settings snapshot.'
+              % (restored, legacy))
     print('Blender bone display: %d %s, %d checked, %d authored shape(s) kept.'
           % (changed, 'cleared' if clear else 'aligned', checked, protected))
     return changed, checked

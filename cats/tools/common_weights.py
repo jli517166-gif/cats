@@ -473,6 +473,7 @@ def delete_zero_weight(armature_name=None, ignore='', preserve_ik=True, preserve
 
 
 def mix_weights(mesh, vg_from, vg_to, mix_strength=1.0, mix_mode='ADD', delete_old_vg=True, *, armature=None):
+    """Resolve the bound rig for older callers so overflow scaling includes every skin influence."""
     mesh.active_shape_key_index = 0
 
     from_group = mesh.vertex_groups.get(vg_from)
@@ -480,6 +481,7 @@ def mix_weights(mesh, vg_from, vg_to, mix_strength=1.0, mix_mode='ADD', delete_o
     if not from_group or not to_group:
         return
     if mix_mode == 'ADD' and mix_strength == 1.0 and delete_old_vg:
+        armature = armature or mesh.find_armature()
         return _merge_vertex_group_into(mesh, from_group, to_group, _deforming_bone_names(armature))
 
     from_index = from_group.index

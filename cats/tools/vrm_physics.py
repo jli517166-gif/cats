@@ -59,6 +59,31 @@ def _prune_leaves(armature, meshes, candidates):
     return len(names)
 
 
+def _removable_objects(armature, candidates):
+    """Keep referenced collider families because constraints, drivers and modifiers can still use them."""
+    if not candidates:
+        return set()
+    users = bpy.data.user_map(subset=candidates)
+    protected = {
+        obj for obj in candidates
+        if any(owner not in candidates and owner != armature.data
+               and not isinstance(owner, (bpy.types.Collection, bpy.types.Scene))
+               for owner in users[obj])
+        or any(child not in candidates for child in obj.children)
+    }
+    # Retaining a capsule or one of its endpoints must also retain their parent
+    # and child links. Dependencies between candidates can span several objects.
+    pending = protected.copy()
+    while pending:
+        attached = {
+            obj for obj in candidates - protected
+            if obj.parent in pending or bool(users[obj] & pending)
+        }
+        protected.update(attached)
+        pending = attached
+    return candidates - protected
+
+
 def remove(armature, meshes):
     """Clear definitions and helpers together so the next save/export cannot revive stale physics."""
     extension = getattr(armature.data, 'vrm_addon_extension', None)
@@ -69,17 +94,7 @@ def remove(armature, meshes):
         return
     spring, secondary, entries = _physics(extension)
     object_candidates = _collider_objects(armature, entries)
-    owned_elsewhere = set()
-    for other in bpy.data.armatures:
-        if other == armature.data:
-            continue
-        other_extension = getattr(other, 'vrm_addon_extension', None)
-        if other_extension is not None:
-            owned_elsewhere.update(c.bpy_object for c, _ in _physics(other_extension)[2])
-    owned_elsewhere.update(child for obj in tuple(owned_elsewhere) if obj is not None for child in obj.children)
-    removable = object_candidates - owned_elsewhere
-    # Keep anything with an unrelated child so clearing physics does not orphan user objects.
-    objects = {obj for obj in removable if all(child in removable for child in obj.children)}
+    objects = _removable_objects(armature, object_candidates)
     candidates = {joint.node.bone_name for item in spring.springs for joint in item.joints}
     candidates.update(node.bone_name for group in secondary.bone_groups for node in group.bones)
     candidates.update(collider.node.bone_name for collider in spring.colliders)
@@ -97,6 +112,6 @@ def remove(armature, meshes):
         bpy.data.batch_remove(ids=tuple(objects))
     removed_bones = _prune_leaves(armature, meshes, candidates)
     print('VRM physics: removed %d spring(s), %d collider(s), %d group(s), %d object(s), '
-          '%d unbound endpoint bone(s); kept %d shared or attached object(s).'
+          '%d unbound endpoint bone(s); kept %d referenced or attached object(s).'
           % (spring_count, len(entries), group_count, len(objects), removed_bones,
              len(object_candidates - objects)))
