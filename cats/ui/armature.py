@@ -163,8 +163,18 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
                     row = controls.row(align=True)
                     row.label(text=t('AnimationControls.' + key))
                     for mode in ('FK', 'IK'):
-                        button = row.operator('cats_armature.switch_limb', text=mode)
+                        active_ik = armature_obj.pose.bones[manifest['root']][manifest['limbs'][key]['property']] >= .5
+                        button = row.operator('cats_armature.switch_limb', text=mode, depress=(mode == 'IK') == active_ik)
                         button.limb, button.mode = key, mode
+                for name in manifest.get('collections', [])[3:]:
+                    collection = armature_obj.data.collections_all.get(name)
+                    if collection:
+                        controls.prop(collection, 'is_visible', text=t('AnimationControls.collection.' + name.rsplit(' · ', 1)[-1]))
+                if manifest.get('gaze'):
+                    row = controls.row(align=True)
+                    for target in ('BOTH', 'L', 'R'):
+                        button = row.operator('cats_armature.select_gaze', text=t('AnimationControls.eye.' + target))
+                        button.target = target
                 controls.operator('cats_armature.remove_controls', icon='X')
 
         col.separator()

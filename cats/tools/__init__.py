@@ -2,6 +2,7 @@ if "bpy" not in locals():
     # print('STARTUP TOOLS!!')
     import bpy
     from . import register
+    from . import animation_gaze
     from . import animation_controls
     from . import armature
     from . import bone_axis_repair
@@ -36,6 +37,7 @@ else:
     # The repair operator must see the updated axis module before it is registered.
     importlib.reload(bone_axis_repair)
     importlib.reload(bone_axis_display)
+    importlib.reload(animation_gaze)
     importlib.reload(animation_controls)
     importlib.reload(armature)
     importlib.reload(armature_bones)

@@ -39,7 +39,8 @@ assert before['constraints'], 'Reference must contain an authored control rig'
 bpy.context.scene.repair_model_scope = 'ANIMATION'
 assert bpy.ops.cats_armature.fix() == {'FINISHED'}
 assert 'cats_animation_controls' not in rig, 'A second controller layer was added to an authored rig'
-assert signature(rig) == before, 'Authored control or binding data changed'
+after = signature(rig)
+assert after == before, ('Authored control or binding data changed', [key for key in before if before[key] != after[key]])
 assert bpy.ops.cats_armature.generate_controls() == {'FINISHED'}
 assert signature(rig) == before
 assert hashlib.sha256(original.read_bytes()).hexdigest() == digest

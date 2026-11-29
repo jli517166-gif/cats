@@ -1,21 +1,23 @@
 """Add reversible Blender animation controls without editing the imported bind skeleton or weights."""
 import json
+import re
 from math import cos, pi, sin
 
 import bpy
 from mathutils import Matrix, Vector
 
-from . import bone_axis_display, bone_axis_repair, common as Common
+from . import animation_gaze, bone_axis_display, bone_axis_repair, common as Common
 from .register import register_wrap
 from .translations import t
 
 _TAG = 'cats_animation_controls'
 _ROOT = 'CATS_CTRL_Root'
-_COLLECTIONS = ('CATS Controls · FK', 'CATS Controls · IK', 'CATS Controls · Mechanism')
+_COLLECTIONS = ('CATS Controls · FK', 'CATS Controls · IK', 'CATS Controls · Mechanism',
+                'CATS Controls · Accessories', 'CATS Controls · Face', 'CATS Controls · Eyes')
 
 
 def _roles():
-    """Limit generation to recognized human joints so sockets and similarly named helpers are not rebuilt."""
+    """Identify primary joints separately so weighted accessories cannot be mistaken for the main humanoid chain."""
     roles = ['Hips', 'Spine', 'Chest', 'Upper Chest', 'Neck', 'Head']
     for side in ('Left', 'Right'):
         roles.extend('%s %s' % (side, part) for part in
@@ -26,19 +28,88 @@ def _roles():
 
 
 def _limbs(named):
-    """Require a real two-segment parent chain because a guessed IK chain can move unrelated bones."""
+    """Require verified joint ancestry, allowing intermediary helpers without guessing a different limb."""
     result = {}
     for side in ('Left', 'Right'):
         for kind, parts in (('arm', ('arm', 'elbow', 'wrist')), ('leg', ('leg', 'knee', 'ankle'))):
             chain = [named.get('%s %s' % (side, part)) for part in parts]
             if any(bone is None for bone in chain):
                 continue
-            if chain[1].parent != chain[0] or chain[2].parent != chain[1]:
+            if chain[0] not in chain[1].parent_recursive or chain[1] not in chain[2].parent_recursive:
                 continue
             if min((chain[i + 1].head_local - chain[i].head_local).length for i in (0, 1)) < 1e-5:
                 continue
             result[kind + '.' + side[0]] = [bone.name for bone in chain]
     return result
+
+
+def _control_sources(rig, named):
+    """Cover retained weighted helpers as well as humanoid joints because a primary-only rig cannot animate accessories."""
+    weighted = {name for mesh in Common.get_meshes_objects(armature_name=rig.name, check=False)
+                for name in Common.get_used_vertex_group_names(mesh)}
+    primary = {named[role].name for role in _roles() if role in named}
+    eyes = animation_gaze.eye_pair(rig, named, weighted)
+    selected = primary | {b.name for b in rig.data.bones if b.use_deform and b.name in weighted} | set(eyes.values())
+    gaze = animation_gaze.plan(rig, named, weighted)
+    print('Animation coverage: %d primary, %d retained helper/face control(s), %d weighted bone(s) covered.'
+          % (len(primary), len(selected - primary), len(selected.intersection(weighted))))
+    return selected, primary, gaze
+
+
+def _control_parent(bone, selected):
+    """Follow the final source parent so accessory and finger controls inherit IK motion, including intermediary helpers."""
+    return bone.parent.name if bone.parent and any(b.name in selected for b in bone.parent_recursive) else _ROOT
+
+
+def _control_category(source, primary):
+    """Keep unknown head attachments with accessories; head ancestry alone does not make a hair ornament facial anatomy."""
+    if source in primary:
+        return 0
+    return 4 if re.search(r'eye|brow|mouth|jaw|tongue|teeth|lip|face|目|口|舌|歯|眉|顔', source, re.IGNORECASE) else 3
+
+
+def _limb_visibility(rig, manifest):
+    """Hide inactive handles with driven pose visibility because a visible but inactive IK box looks broken."""
+    manifest['visibility_drivers'] = []
+    for limb in manifest['limbs'].values():
+        for name, expression in [(n, 'ik >= 0.5') for n in limb['fk']] + [
+                (limb['target'], 'ik < 0.5'), (limb['pole'], 'ik < 0.5')]:
+            driver = rig.pose.bones[name].driver_add('hide').driver
+            driver.type, driver.expression = 'SCRIPTED', expression
+            variable = driver.variables.new()
+            variable.name, variable.type = 'ik', 'SINGLE_PROP'
+            variable.targets[0].id = rig
+            variable.targets[0].data_path = 'pose.bones[%s][%s]' % (json.dumps(_ROOT), json.dumps(limb['property']))
+            manifest['visibility_drivers'].append(name)
+    print('Animation visibility: bound %d active-mode handle visibility driver(s).' % len(manifest['visibility_drivers']))
+
+
+def _upgrade_generated(rig, manifest):
+    """Replace only an unanimated CATS v1 layer; refusing authored edits avoids silently losing a user's animation."""
+    for data in (rig, rig.data):
+        animation = data.animation_data
+        if animation and (animation.action or animation.nla_tracks):
+            raise ValueError('旧版控制器已有动画，请先保留该项目并烘焙动画；不能自动重建并丢弃关键帧。')
+    created = set(manifest['created'])
+    owned_constraints = {(limb['mechanism'][1], 'CATS IK solver', 'IK')
+                         for limb in manifest['limbs'].values()} | {
+                         (limb['outputs'][2], 'CATS IK hand/foot rotation', 'COPY_ROTATION')
+                         for limb in manifest['limbs'].values()}
+    for pose in rig.pose.bones:
+        if pose.name not in created and any(c.name not in {'CATS FK control', 'CATS IK blend'} for c in pose.constraints):
+            raise ValueError('旧版控制器已附加自定义约束，停止自动重建：' + pose.name)
+        allowed = {v['property'] for v in manifest['limbs'].values()} if pose.name == manifest['root'] else set()
+        if pose.name in created and set(pose.keys()) - allowed:
+            raise ValueError('旧版控制器已有自定义属性，停止自动重建：' + pose.name)
+        if pose.name in created and any((pose.name, c.name, c.type) not in owned_constraints for c in pose.constraints):
+            raise ValueError('旧版控制器已有自定义约束，停止自动重建：' + pose.name)
+    if rig.animation_data:
+        owned = {rig.pose.bones[n].constraints['CATS IK blend'].path_from_id('influence')
+                 for limb in manifest['limbs'].values() for n in limb['source']}
+        if any(driver.data_path not in owned for driver in rig.animation_data.drivers):
+            raise ValueError('旧版控制器已有自定义驱动器，停止自动重建以保留绑定。')
+    remove(rig)
+    print('Animation upgrade: removed %d CATS v1 control bone(s); preserved current source pose and weights.' % len(created))
 
 
 def _shape(kind):
@@ -228,21 +299,28 @@ def _fit_pole(rig, limb, matrices):
 
 def generate(rig):
     """Add a separate non-deforming control layer only when no authored rig or animation would be overridden."""
+    upgrading = False
+    upgrade_workflow = None
     if _TAG in rig:
         manifest = json.loads(rig[_TAG])
         missing = set(manifest['created']) - set(rig.data.bones.keys())
         if missing:
             raise ValueError('Generated controller bones are missing: ' + ', '.join(sorted(missing)))
-        print('Animation controls: reused %d bone(s), %d IK/FK limb(s); created 0.' %
-              (len(manifest['created']), len(manifest['limbs'])))
-        return manifest
-    if bone_axis_repair.has_authored_pose(rig):
+        if manifest.get('version', 1) < 2:
+            upgrade_workflow = manifest.get('workflow')
+            _upgrade_generated(rig, manifest)
+            upgrading = True
+        else:
+            print('Animation controls: reused %d bone(s), %d IK/FK limb(s); created 0.' %
+                  (len(manifest['created']), len(manifest['limbs'])))
+            return manifest
+    if not upgrading and bone_axis_repair.has_authored_pose(rig):
         constraints = sum(len(bone.constraints) for bone in rig.pose.bones)
         print('Animation controls: kept authored rig; %d bone(s), %d constraint(s); created 0.' %
               (len(rig.data.bones), constraints))
         return None
     named = bone_axis_repair._named_bones(rig.data.bones)
-    selected = {named[role].name for role in _roles() if role in named}
+    selected, primary, gaze = _control_sources(rig, named)
     limbs = _limbs(named)
     if not limbs:
         print('Animation controls: created 0; no verified two-segment humanoid limb chain.')
@@ -255,7 +333,7 @@ def generate(rig):
                  - min(bone.head_local[axis] for bone in rig.data.bones) for axis in range(3))
     scale = max(height * .025, .01)
     fk_names = {name: 'CATS_FK_' + name for name in selected}
-    planned = {_ROOT, *fk_names.values()}
+    planned = {_ROOT, *fk_names.values()} | animation_gaze.names(gaze)
     for key in limbs:
         planned.update('CATS_%s_%s' % (kind, key) for kind in ('IK', 'Pole', 'MCH_A', 'MCH_B', 'Out_A', 'Out_B', 'Out_C'))
     collisions = planned.intersection(rig.data.bones.keys())
@@ -268,13 +346,10 @@ def generate(rig):
     _new_bone(bones, _ROOT, Matrix.Identity(4), scale * 4)
     for name, matrix, length, parent in originals:
         _new_bone(bones, fk_names[name], matrix, length)
-    limb_ends = {chain[2] for chain in limbs.values()}
     for name, _, _, parent in originals:
-        # Fingers and toes follow the final blended wrist/ankle, rather than
-        # the inactive FK endpoint when that limb is currently driven by IK.
-        control_parent = parent if parent in limb_ends else fk_names.get(parent, _ROOT)
-        bones[fk_names[name]].parent = bones.get(control_parent) if parent else bones[_ROOT]
-    manifest = {'version': 1, 'root': _ROOT, 'created': sorted(planned), 'limbs': {}, 'fk': fk_names,
+        bones[fk_names[name]].parent = bones[_control_parent(rig.data.bones[name], selected)]
+    manifest = {'version': 2, 'root': _ROOT, 'created': sorted(planned), 'limbs': {}, 'fk': fk_names,
+                'primary': sorted(primary), 'gaze': gaze,
                 'show_custom_shapes': rig.data.show_bone_custom_shapes}
     for key, chain in limbs.items():
         targets = {kind: 'CATS_%s_%s' % (kind, key) for kind in ('IK', 'Pole', 'MCH_A', 'MCH_B', 'Out_A', 'Out_B', 'Out_C')}
@@ -295,22 +370,33 @@ def generate(rig):
                                   'mechanism': [targets['MCH_A'], targets['MCH_B']],
                                   'outputs': [targets['Out_A'], targets['Out_B'], targets['Out_C']],
                                   'property': 'ik_' + key.replace('.', '_')}
+    animation_gaze.build(bones, gaze, fk_names, _new_bone, scale)
     Common.switch('OBJECT')
     collections = [rig.data.collections.new(name) for name in _COLLECTIONS]
+    manifest['collections'] = [c.name for c in collections]
+    primary_controls = {fk_names[n] for n in primary}
     for name in manifest['created']:
         bone = rig.data.bones[name]
         category = 0 if name.startswith('CATS_FK_') else 2 if name.startswith(('CATS_MCH_', 'CATS_Out_')) else 1
+        if name.startswith('CATS_Gaze'):
+            category = 5
+        elif name.startswith('CATS_FK_') and name not in primary_controls:
+            category = _control_category(name[len('CATS_FK_'):], primary)
         for collection in tuple(bone.collections):
             collection.unassign(bone)
         collections[category].assign(bone)
         if category != 2:
             pose = rig.pose.bones[name]
-            pose.custom_shape = _shape('FK' if category == 0 else 'IK')
+            pose.custom_shape = _shape('FK' if category in (0, 3, 4) else 'IK')
             pose.use_custom_shape_bone_size = False
-            pose.custom_shape_scale_xyz = (scale if category == 0 else scale * 1.4,) * 3
+            pose.custom_shape_scale_xyz = (scale * (.28 if category in (3, 4) else 1 if category == 0 else 1.4),) * 3
     collections[2].is_visible = False
     _style_fk_controls(rig, fk_names, display_directions, scale)
     _style_controller_roles(rig, manifest, scale)
+    animation_gaze.bind(rig, gaze, _shape, scale)
+    for bone in rig.data.bones:
+        if bone.name in selected:
+            _set_pose_matrix(rig, fk_names[bone.name], source_matrices[bone.name])
     for name in selected:
         _constraint(rig.pose.bones[name], 'COPY_TRANSFORMS', rig, fk_names[name], 'FK control')
     for key, limb in manifest['limbs'].items():
@@ -332,7 +418,13 @@ def generate(rig):
             variable.targets[0].id = rig
             variable.targets[0].data_path = 'pose.bones[%s][%s]' % (json.dumps(_ROOT), json.dumps(limb['property']))
         _fit_pole(rig, limb, source_matrices)
+    _limb_visibility(rig, manifest)
     rig[_TAG] = json.dumps(manifest, ensure_ascii=False)
+    for key in manifest['limbs']:
+        switch(rig, key, 'IK')
+    if upgrading and upgrade_workflow == 'SIMPLE_ANIMATION':
+        manifest['workflow'], manifest['deform_bones'] = upgrade_workflow, len(source_matrices)
+        prepare_animation_view(rig, manifest)
     rig.data.show_bone_custom_shapes = True
     Common.switch(mode)
     print('Animation controls: created %d non-deforming bone(s), %d FK control(s), %d IK/FK limb(s).'
@@ -366,6 +458,24 @@ def switch(rig, key, mode):
           (5 if mode == 'IK' else 3, key, mode))
 
 
+def _select_active_limb_handle(rig, limb, mode):
+    """Move selection off the now-hidden handle so the next G/R operation cannot edit an inactive controller."""
+    active = rig.data.bones.active
+    if active is None:
+        return
+    prior = active.name
+    if mode == 'IK' and prior in limb['fk']:
+        target = limb['target']
+    elif mode == 'FK' and prior in {limb['target'], limb['pole']}:
+        target = limb['fk'][2 if prior == limb['target'] else 1]
+    else:
+        return
+    for pose in rig.pose.bones:
+        pose.select = pose.name == target
+    rig.data.bones.active = rig.data.bones[target]
+    print('Animation selection: redirected 1 inactive %s handle selection to %s.' % (mode, target))
+
+
 def remove(rig):
     """Remove only this generator's control layer; refuse removal if users have bound new geometry to it."""
     manifest = json.loads(rig[_TAG])
@@ -396,6 +506,8 @@ def remove(rig):
         if root[limb['property']] != 0:
             switch(rig, next(key for key, value in manifest['limbs'].items() if value == limb), 'FK')
     pose = _snapshot(rig)
+    for name in manifest.get('visibility_drivers', []):
+        rig.pose.bones[name].driver_remove('hide')
     removed_constraints = 0
     for name in manifest['fk']:
         owner = rig.pose.bones[name]
@@ -418,7 +530,7 @@ def remove(rig):
         if bone.name in pose:
             _set_pose_matrix(rig, bone.name, pose[bone.name])
     for collection in tuple(rig.data.collections_all):
-        if collection.name in _COLLECTIONS and not collection.bones:
+        if collection.name in manifest.get('collections', _COLLECTIONS) and not collection.bones:
             rig.data.collections.remove(collection)
     del rig[_TAG]
     if not any(bone.custom_shape and bone.custom_shape.get('cats_visual_bone_axis') for bone in rig.pose.bones):
@@ -446,6 +558,7 @@ class GenerateControls(bpy.types.Operator):
         rig = Common.get_armature()
         manifest = generate(rig)
         if manifest:
+            prepare_animation_view(rig, manifest)
             Common.set_active(rig)
             Common.switch('POSE')
             self.report({'INFO'}, t('AnimationControls.generated') %
@@ -478,6 +591,41 @@ class SwitchLimb(bpy.types.Operator):
             self.report({'WARNING'}, t('AnimationControls.missing_limb'))
             return {'CANCELLED'}
         switch(rig, self.limb, self.mode)
+        _select_active_limb_handle(rig, json.loads(rig[_TAG])['limbs'][self.limb], self.mode)
+        return {'FINISHED'}
+
+
+@register_wrap
+class SelectGaze(bpy.types.Operator):
+    """Expose eye targets directly because small overlapping face handles are difficult to locate in a dense rig."""
+    bl_idname = 'cats_armature.select_gaze'
+    bl_label = t('AnimationControls.select_gaze')
+    bl_description = t('AnimationControls.select_gaze_desc')
+    bl_options = {'REGISTER', 'UNDO'}
+    target: bpy.props.EnumProperty(items=(('BOTH', 'Both', ''), ('L', 'Left', ''), ('R', 'Right', '')))
+
+    @classmethod
+    def poll(cls, context):
+        """Offer selection only for a generated rig so authored eye controls remain under their own rig UI."""
+        rig = Common.get_armature()
+        return rig is not None and _TAG in rig and rig.mode != 'EDIT'
+
+    def execute(self, context):
+        """Select one real target and reveal its own collection without changing the pose or source bone visibility."""
+        rig = Common.get_armature()
+        gaze = json.loads(rig[_TAG]).get('gaze')
+        if not gaze:
+            self.report({'WARNING'}, t('AnimationControls.no_gaze'))
+            return {'CANCELLED'}
+        name = gaze['master'] if self.target == 'BOTH' else gaze['eyes'][self.target]['target']
+        Common.set_active(rig)
+        Common.switch('POSE')
+        for pose in rig.pose.bones:
+            pose.select = pose.name == name
+        for collection in rig.data.bones[name].collections:
+            collection.is_visible = True
+        rig.data.bones.active = rig.data.bones[name]
+        print('Animation gaze: selected 1 %s target; changed 0 pose channels.' % self.target)
         return {'FINISHED'}
 
 

@@ -871,6 +871,18 @@ def _repair_target_mode(operator, context, armature, meshes, options, saved_data
     return {'FINISHED'}
 
 
+def _allows_automatic_control_display(armature):
+    """Keep an authored control rig's deliberate display because adding shapes to its hidden deform layer breaks its layout."""
+    if 'cats_animation_controls' in armature:
+        return True
+    authored = sum(bool(p.custom_shape and not p.custom_shape.get('cats_visual_bone_axis')
+                        and not p.custom_shape.get('cats_animation_shape')) for p in armature.pose.bones)
+    if authored and bone_axis_repair.has_authored_pose(armature):
+        print('Automatic display: preserved %d authored handle shape(s); added 0 deform-bone shape(s).' % authored)
+        return False
+    return True
+
+
 @register_wrap
 class FixArmature(bpy.types.Operator):
     bl_idname = 'cats_armature.fix'
@@ -906,7 +918,8 @@ class FixArmature(bpy.types.Operator):
         result = self._execute_repair(context)
         if (result == {'FINISHED'} and profile == 'FBX_XPS'
                 and repair_allows_automatic_axes(options)
-                and context.scene.repair_blender_bone_display):
+                and context.scene.repair_blender_bone_display
+                and _allows_automatic_control_display(Common.get_armature())):
             armature = Common.get_armature()
             Common.set_active(armature)
             if armature.mode == 'EDIT':
