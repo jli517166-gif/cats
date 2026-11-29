@@ -9,7 +9,8 @@ from ..tools.translations import t
 
 _GROUPS = (
     ('local', ('TARGETED', 'NAMES', 'SURFACE', 'DISPLAY_AXES', 'AXES')),
-    ('preserve', ('SAFE', 'ANIMATION')),
+    ('preserve', ('SAFE',)),
+    ('animation', ('ANIMATION',)),
     ('platform', ('VRCHAT', 'VRM')),
     ('convert', ('FULL', 'SIMPLE', 'ARMATURE', 'WEIGHTS')),
     ('advanced', ('CUSTOM', 'MATERIALS', 'CLEANUP')),
@@ -21,7 +22,7 @@ _ROUTE_EFFECTS = {
     'SURFACE': ('surface', 'keep_rig', 'keep_physics'),
     'VRCHAT': ('vrchat', 'keep_rig', 'binding', 'surface'),
     'VRM': ('vrm', 'keep_rig', 'binding', 'surface'),
-    'ANIMATION': ('binding', 'keep_source_rig'),
+    'ANIMATION': ('simple_animation', 'binding'),
     'AXES': ('axes', 'axes_guard'),
     'DISPLAY_AXES': ('display_axes',),
     'SIMPLE': ('merge_weights', 'drop_controls', 'surface'),

@@ -90,8 +90,9 @@ def animation_case():
     original = {bone.name: (bone.matrix_local.copy(), bone.parent.name if bone.parent else None) for bone in rig.data.bones}
     before = evaluated_heads(rig)
     before_points, before_weights = mesh_state(rig)
-    bpy.context.scene.repair_model_scope = 'ANIMATION'
-    assert bpy.ops.cats_armature.fix() == {'FINISHED'}
+    # Test the standalone generator's original binding-preservation contract.
+    # The animation repair's intentional reduction is covered separately.
+    assert bpy.ops.cats_armature.generate_controls() == {'FINISHED'}
     manifest = json.loads(rig['cats_animation_controls'])
     assert len(manifest['limbs']) == 4
     named = {canonical_axis_joint(bone.name): bone for bone in rig.data.bones if bone.name in original}
@@ -161,8 +162,7 @@ def animation_case():
     limb_results = {}
     for key in manifest['limbs']:
         rig = load_raw()
-        bpy.context.scene.repair_model_scope = 'ANIMATION'
-        assert bpy.ops.cats_armature.fix() == {'FINISHED'}
+        assert bpy.ops.cats_armature.generate_controls() == {'FINISHED'}
         definition = json.loads(rig['cats_animation_controls'])['limbs'][key]
         neutral = evaluated_heads(rig)
         assert bpy.ops.cats_armature.switch_limb(limb=key, mode='IK') == {'FINISHED'}

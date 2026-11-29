@@ -47,7 +47,14 @@ def _shape(kind):
     existing = next((obj for obj in bpy.data.objects if obj.get(marker) == kind), None)
     if existing:
         return existing
-    if kind == 'IK':
+    if kind == 'ROOT':
+        vertices = [((1.0 if i % 4 == 0 else .82) * cos(i * pi / 16),
+                     (1.0 if i % 4 == 0 else .82) * sin(i * pi / 16), 0) for i in range(32)]
+        edges = [(i, (i + 1) % 32) for i in range(32)]
+    elif kind == 'POLE':
+        vertices = [(0, 0, 1), (1, 0, 0), (0, 0, -1), (-1, 0, 0)]
+        edges = [(i, (i + 1) % 4) for i in range(4)]
+    elif kind == 'IK':
         vertices = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
         edges = [(i, j) for i, a in enumerate(vertices) for j, b in enumerate(vertices)
                  if j > i and sum(x != y for x, y in zip(a, b)) == 1]
@@ -96,6 +103,79 @@ def _style_fk_controls(rig, fk_names, directions, scale):
         pose.custom_shape_scale_xyz = (radius,) * 3
         styled += 1
     print('Animation control display: aligned and sized %d FK handle(s).' % styled)
+
+
+def _style_controller_roles(rig, manifest, scale):
+    """Distinguish master, FK rings, IK handles and poles so beginners can select the intended control."""
+    for source, name in manifest['fk'].items():
+        role = bone_axis_repair.canonical_axis_joint(source)
+        side = 'L' if role.startswith('Left ') or role.endswith('_L') else 'R' if role.startswith('Right ') or role.endswith('_R') else ''
+        rig.pose.bones[name].color.palette = {'L': 'THEME04', 'R': 'THEME03'}.get(side, 'THEME09')
+    root = rig.pose.bones[manifest['root']]
+    root.custom_shape = _shape('ROOT')
+    root.custom_shape_scale_xyz = (scale * 6,) * 3
+    root.color.palette = 'THEME09'
+    named = bone_axis_repair._named_bones(rig.data.bones)
+    if 'Hips' in named and 'Neck' in named:
+        up = named['Neck'].head_local - named['Hips'].head_local
+        if up.length > 1e-5:
+            # FBX armature-local up need not be Blender world Z. Orient only
+            # the widget so the ground master is horizontal in either system.
+            local = root.bone.matrix_local.to_quaternion().inverted() @ up.normalized()
+            root.custom_shape_rotation_euler = Vector((0, 0, 1)).rotation_difference(local).to_euler()
+    for key, limb in manifest['limbs'].items():
+        palette = 'THEME04' if key.endswith('.L') else 'THEME03'
+        target = rig.pose.bones[limb['target']]
+        pole = rig.pose.bones[limb['pole']]
+        target.color.palette = pole.color.palette = palette
+        pole.custom_shape = _shape('POLE')
+        pole.custom_shape_scale_xyz = (scale * .65,) * 3
+    print('Animation widgets: styled %d FK ring(s), %d IK box(es), %d pole diamond(s), 1 ground master.'
+          % (len(manifest['fk']), len(manifest['limbs']), len(manifest['limbs'])))
+
+
+def prepare_animation_view(rig, manifest):
+    """Separate deform bones from selectable handles because overlapping imported bones obscure simple animation."""
+    created = set(manifest['created'])
+    if 'deform_collection' not in manifest:
+        originals = [bone for bone in rig.data.bones if bone.name not in created]
+        manifest['source_collections'] = {bone.name: [c.name for c in bone.collections] for bone in originals}
+        collection = rig.data.collections.new('CATS Animation · Deform')
+        manifest['deform_collection'] = collection.name
+        for bone in originals:
+            for prior in tuple(bone.collections):
+                prior.unassign(bone)
+            collection.assign(bone)
+        collection.is_visible = False
+        print('Animation view: grouped %d deform bone(s); 0 bind transforms or weights changed.' % len(originals))
+    for pose in rig.pose.bones:
+        pose.select = pose.name == manifest['root']
+    rig.data.bones.active = rig.data.bones[manifest['root']]
+    rig[_TAG] = json.dumps(manifest, ensure_ascii=False)
+
+
+def _restore_deform_collections(rig, manifest):
+    """Restore only recorded membership so removing controllers also restores the editable simple skeleton."""
+    collection = rig.data.collections_all.get(manifest.get('deform_collection', ''))
+    restored = 0
+    for name, names in manifest.get('source_collections', {}).items():
+        bone = rig.data.bones.get(name)
+        if bone is None:
+            continue
+        if collection:
+            collection.unassign(bone)
+        for prior_name in names:
+            prior = rig.data.collections_all.get(prior_name)
+            if prior is None:
+                prior = rig.data.collections.new(prior_name)
+            prior.assign(bone)
+        restored += 1
+    if collection:
+        if not collection.bones:
+            rig.data.collections.remove(collection)
+        else:
+            collection.is_visible = True
+    print('Animation view: restored %d source bone collection membership(s).' % restored)
 
 
 def _pole_position(points, fallback):
@@ -230,6 +310,7 @@ def generate(rig):
             pose.custom_shape_scale_xyz = (scale if category == 0 else scale * 1.4,) * 3
     collections[2].is_visible = False
     _style_fk_controls(rig, fk_names, display_directions, scale)
+    _style_controller_roles(rig, manifest, scale)
     for name in selected:
         _constraint(rig.pose.bones[name], 'COPY_TRANSFORMS', rig, fk_names[name], 'FK control')
     for key, limb in manifest['limbs'].items():
@@ -330,6 +411,7 @@ def remove(rig):
     for name in created:
         rig.data.edit_bones.remove(rig.data.edit_bones[name])
     Common.switch('OBJECT')
+    _restore_deform_collections(rig, manifest)
     # Keep the visible pose after deleting the controls. The original rig's
     # parent order is needed because each matrix assignment updates its children.
     for bone in rig.data.bones:

@@ -441,15 +441,15 @@ def _repair_options_from_scene(scene):
         options[name] = (scope not in {'TARGETED', 'NAMES', 'SURFACE', 'SIMPLE', 'VRCHAT', 'VRM', 'ANIMATION'}
                          and _scene_bool(scene, 'repair_' + name, False))
 
-    if scope == 'SIMPLE':
-        # This preset deliberately bakes away the imported control rig. The
-        # protection switches belong to the other presets and never override it.
+    if scope in {'SIMPLE', 'ANIMATION'}:
+        # SIMPLE removes imported controls. ANIMATION first reduces an unanimated
+        # import, then adds its own controls; authored rigs have an explicit guard.
         options['preserve_ik'] = False
         options['preserve_fk'] = False
         options['preserve_constraints'] = False
     options['simple_join_meshes'] = scope == 'SIMPLE' and _scene_bool(scene, 'repair_simple_join_meshes', False)
 
-    if scope in {'TARGETED', 'NAMES', 'SURFACE', 'SAFE', 'VRCHAT', 'VRM', 'ANIMATION'}:
+    if scope in {'TARGETED', 'NAMES', 'SURFACE', 'SAFE', 'VRCHAT', 'VRM'}:
         # "Safe Rig Repair" promises to keep the IK/FK setup usable, so it always keeps the
         # constraints no matter what the individual switches say.
         options['preserve_ik'] = True
@@ -524,6 +524,12 @@ def _finish_repair_axes(armature, options, locked_axes, *, automatic_only=False)
               (len(armature.data.bones), options['scope']))
         return
     profile = options['model_type']
+    if profile == 'FBX_XPS' and automatic_only:
+        # Imported axes encode skinning and animation coordinates. A comfortable
+        # Blender view belongs to bone_axis_display, not a silent rest-frame edit.
+        print('Automatic game-rig axes: kept %d bind frame(s); viewport shapes own display correction.'
+              % len(armature.data.bones))
+        return
     if profile == 'FBX_XPS':
         if locked_axes or bone_axis_repair.has_authored_pose(armature):
             print('Automatic FBX/XPS axis repair: 0 changed (authored rig or pose).')
@@ -657,12 +663,7 @@ def _repair_materials_and_binding(context, options, saved_data, verify_controls=
             # what the next repair will see so its equality fast path can return.
             Common.save_shapekey_order(mesh.name, force=True)
         if options['uvs']:
-            for uv_layer in mesh.data.uv_layers:
-                for loop in uv_layer.data:
-                    if math.isnan(loop.uv.x):
-                        loop.uv.x = 0.0
-                    if math.isnan(loop.uv.y):
-                        loop.uv.y = 0.0
+            selective_repair.repair_invalid_uvs([mesh])
         # Keep original object parenting and modifier order. Add an Armature
         # modifier only when a parented mesh is otherwise unable to deform.
         if options['scope'] not in {'VRCHAT', 'VRM'} and mesh.parent == armature and not any(
@@ -840,9 +841,8 @@ def _repair_target_mode(operator, context, armature, meshes, options, saved_data
     scope = options['scope']
     if scope == 'ANIMATION':
         restored = _restore_animation_bindings(armature, meshes)
-        if context.scene.repair_generate_animation_controls:
-            from .animation_controls import generate
-            generate(armature)
+        from .animation_workflow import prepare
+        prepare(armature, generate_controls=context.scene.repair_generate_animation_controls)
         operator.report({'INFO'}, t('FixArmature.animation.result') % restored)
         return {'FINISHED'}
     if scope == 'VRM':
@@ -1354,14 +1354,7 @@ class FixArmature(bpy.types.Operator):
 
             # Fix faulty UV coordinates
             if repair_options['uvs']:
-                for uv in mesh.data.uv_layers:
-                    for vert in range(len(uv.data) - 1):
-                        if math.isnan(uv.data[vert].uv.x):
-                            uv.data[vert].uv.x = 0
-                            fixed_uv_coords += 1
-                        if math.isnan(uv.data[vert].uv.y):
-                            uv.data[vert].uv.y = 0
-                            fixed_uv_coords += 1
+                fixed_uv_coords += selective_repair.repair_invalid_uvs([mesh])
 
             if repair_options['materials']:
                 _repair_optional_faces(mesh, repair_options)

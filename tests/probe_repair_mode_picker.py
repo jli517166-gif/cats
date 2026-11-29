@@ -36,6 +36,9 @@ def check_picker(addon):
     assert 'drop_controls' in menu.repair_effects(scene) and 'merge_meshes' not in menu.repair_effects(scene)
     scene.repair_simple_join_meshes = True
     assert 'merge_meshes' in menu.repair_effects(scene)
+    scene.repair_model_scope = 'ANIMATION'
+    assert {'simple_animation', 'generate_controls'}.issubset(menu.repair_effects(scene))
+    assert 'keep_source_rig' not in menu.repair_effects(scene)
     scene.repair_model_scope = 'FULL'
     assert {'convert_rig', 'merge_meshes'}.issubset(menu.repair_effects(scene))
     scene.repair_preserve_ik = True
@@ -120,7 +123,7 @@ def main():
     sys.path.insert(0, source)
     assert bpy.ops.preferences.addon_enable(module='bl_ext.user_default.mmd_tools') == {'FINISHED'}
     assert bpy.ops.preferences.addon_enable(module=addon) == {'FINISHED'}
-    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 24)
+    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 25)
     check_picker(addon)
     check_surface(addon, Path(path))
 

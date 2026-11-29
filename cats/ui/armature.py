@@ -156,6 +156,9 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
             controls.operator('cats_armature.generate_controls', icon='CONSTRAINT_BONE')
             if 'cats_animation_controls' in armature_obj:
                 manifest = json.loads(armature_obj['cats_animation_controls'])
+                deform_view = armature_obj.data.collections_all.get(manifest.get('deform_collection', ''))
+                if deform_view is not None:
+                    controls.prop(deform_view, 'is_visible', text=t('AnimationControls.show_deform'))
                 for key in manifest['limbs']:
                     row = controls.row(align=True)
                     row.label(text=t('AnimationControls.' + key))

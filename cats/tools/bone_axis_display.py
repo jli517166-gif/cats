@@ -12,7 +12,7 @@ from . import bone_axis_repair, common as Common
 _SHAPE_TAG = 'cats_visual_bone_axis'
 _SETTINGS_TAG = 'cats_visual_bone_settings'
 _VISIBILITY_TAG = 'cats_visual_shape_visibility'
-_THRESHOLD = 0.8660254
+_THRESHOLD = 0.999
 
 
 def _finger_ends(named):
@@ -121,6 +121,35 @@ def _peer_display_targets(armature):
     return targets
 
 
+def _terminal_display_targets(named):
+    """Use verified torso and bilateral foot landmarks because head/toe branches lack a single child axis."""
+    targets = {}
+    hips, spine, neck, head = (named.get(role) for role in ('Hips', 'Spine', 'Neck', 'Head'))
+    if hips is not None and spine is not None and spine.parent == hips:
+        targets[hips.name] = spine.head_local - hips.head_local
+    if head is not None and neck is not None and neck in head.parent_recursive:
+        targets[head.name] = head.head_local - neck.head_local
+    if hips is None or neck is None:
+        return targets
+    up = neck.head_local - hips.head_local
+    if up.length < 1e-5:
+        return targets
+    up.normalize()
+    feet = []
+    for side in ('Left', 'Right'):
+        ankle, toe = (named.get('%s %s' % (side, part)) for part in ('ankle', 'toe'))
+        if ankle is None or toe is None or ankle not in toe.parent_recursive:
+            continue
+        step = toe.head_local - ankle.head_local
+        forward = step - up * step.dot(up)
+        if forward.length >= max(1e-5, step.length * .2):
+            feet.append((toe.name, forward))
+    if len(feet) == 2 and feet[0][1].normalized().dot(feet[1][1].normalized()) > .8660254:
+        targets.update(feet)
+    print('Bone display terminal landmarks: verified %d torso/head/toe axis(es).' % len(targets))
+    return targets
+
+
 def _display_targets(bones):
     """Favor named joints and sequential accessories so nearby branches cannot choose an axis."""
     head = attrgetter('head_local')
@@ -130,6 +159,7 @@ def _display_targets(bones):
     for bone, direction, _ in bone_axis_repair._numbered_directions(bones, bones.keys(), head):
         targets.setdefault(bone.name, direction)
     targets.update(_finger_ends(named))
+    targets.update(_terminal_display_targets(named))
     for bone in bones:
         if len(bone.children) == 1 and not bone.children[0].name.endswith(('_end', '+')):
             targets.setdefault(bone.name, head(bone.children[0]) - head(bone))
