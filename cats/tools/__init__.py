@@ -3,7 +3,10 @@ if "bpy" not in locals():
     import bpy
     from . import register
     from . import animation_gaze
+    from . import animation_structure
+    from . import animation_expressions
     from . import animation_controls
+    from . import animation_workflow
     from . import armature
     from . import bone_axis_repair
     from . import bone_axis_display
@@ -37,8 +40,14 @@ else:
     # The repair operator must see the updated axis module before it is registered.
     importlib.reload(bone_axis_repair)
     importlib.reload(bone_axis_display)
+    # Newly introduced modules may not be attributes of an older live CATS
+    # package yet; import them before reloading during an in-place upgrade.
+    from . import animation_structure, animation_expressions, animation_workflow
     importlib.reload(animation_gaze)
+    importlib.reload(animation_structure)
+    importlib.reload(animation_expressions)
     importlib.reload(animation_controls)
+    importlib.reload(animation_workflow)
     importlib.reload(armature)
     importlib.reload(armature_bones)
     importlib.reload(armature_manual)

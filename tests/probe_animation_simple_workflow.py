@@ -75,16 +75,18 @@ def terminal_display():
 
 
 def animation_simple():
-    """Require a light deform rig before control generation and prove the SIMPLE preset never generates controls."""
+    """Keep a simple control backbone plus full animation branches while independent SIMPLE still fuses helpers."""
     rig = load()
     baseline, dead_before = points(rig)
     original = len(rig.data.bones)
+    original_names = set(rig.data.bones.keys())
     bpy.context.scene.repair_model_scope = 'ANIMATION'
     assert bpy.ops.cats_armature.fix() == {'FINISHED'}
     manifest = json.loads(rig['cats_animation_controls'])
     source_bones = set(rig.data.bones.keys()) - set(manifest['created'])
     expected = {'Pheony': 180, 'CampusLead': 108, 'Sigrid': 80}[Path(output).stem.split('-')[0]]
-    assert len(source_bones) == expected, ('ANIMATION_NOT_SIMPLIFIED', original, len(source_bones), expected)
+    assert source_bones == original_names, ('ANIMATION_DISCARDED_SOURCE_BRANCHES', original_names-source_bones)
+    assert manifest['workflow']=='BASE_EXTENSIONS' and len(manifest['primary'])==52
     deform_view = rig.data.collections_all.get(manifest.get('deform_collection', ''))
     assert deform_view is not None and not deform_view.is_visible, 'Animation viewport still mixes deform bones with handles'
     assert {bone.name for bone in deform_view.bones} == source_bones
@@ -145,17 +147,18 @@ def animation_simple():
     bpy.context.scene.repair_model_scope = 'ANIMATION'
     bpy.context.scene.repair_generate_animation_controls = False
     assert bpy.ops.cats_armature.fix() == {'FINISHED'}
-    assert len(rig.data.bones) == expected and 'cats_animation_controls' not in rig
+    assert len(rig.data.bones) == original and 'cats_animation_controls' not in rig
     assert bpy.ops.wm.open_mainfile(filepath=saved, load_ui=False, use_scripts=False) == {'FINISHED'}
     rig = armature_for_scene()
     activate(rig)
     saved_manifest = json.loads(rig['cats_animation_controls'])
     original_collections = saved_manifest['source_collections']
     assert bpy.ops.cats_armature.remove_controls() == {'FINISHED'}
-    assert len(rig.data.bones) == expected
+    assert len(rig.data.bones) == original
     assert all(sorted(c.name for c in rig.data.bones[name].collections) == sorted(names)
                for name, names in original_collections.items())
-    result = {'before': original, 'simple_deform_bones': expected, 'generated': len(manifest['created']),
+    result = {'before': original, 'simple_deform_bones': expected, 'animation_source_bones': original,
+              'generated': len(manifest['created']),
               'vertex_drift': drift, 'dead_before': dead_before, 'dead_after': dead_after,
               'separate_simple_without_controls': True, 'repeated_and_reopened': True,
               'four_limb_motion': limb_results, 'generation_toggle_respected': True}

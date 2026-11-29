@@ -156,6 +156,13 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
             controls.operator('cats_armature.generate_controls', icon='CONSTRAINT_BONE')
             if 'cats_animation_controls' in armature_obj:
                 manifest = json.loads(armature_obj['cats_animation_controls'])
+                structure = manifest.get('structure')
+                if structure:
+                    controls.label(text=t('AnimationControls.structure_counts') % (len(structure['base']), len(structure['extensions'])))
+                    controls.label(text=t('AnimationControls.extension_hint'))
+                controls.operator('cats_armature.select_animation_control', icon='VIEWZOOM')
+                if manifest.get('legacy_reduced_source'):
+                    controls.label(text=t('AnimationControls.legacy_reduced'), icon='ERROR')
                 deform_view = armature_obj.data.collections_all.get(manifest.get('deform_collection', ''))
                 if deform_view is not None:
                     controls.prop(deform_view, 'is_visible', text=t('AnimationControls.show_deform'))
@@ -175,6 +182,30 @@ class ArmaturePanel(ToolPanel, bpy.types.Panel):
                     for target in ('BOTH', 'L', 'R'):
                         button = row.operator('cats_armature.select_gaze', text=t('AnimationControls.eye.' + target))
                         button.target = target
+                expressions = manifest.get('expressions')
+                if expressions:
+                    button = controls.operator('cats_armature.select_animation_control', text=t('AnimationControls.expressions'))
+                    button.source = '@EXPRESSIONS'
+                    active = armature_obj.data.bones.active
+                    if active and active.name == expressions['controller']:
+                        controls.label(text=t('AnimationControls.expression_hint'))
+                        controls.prop(context.scene, 'repair_expression_group')
+                        controls.prop(context.scene, 'repair_expression_filter')
+                        query = context.scene.repair_expression_filter.casefold()
+                        group = context.scene.repair_expression_group
+                        channels = [c for c in expressions['channels'] if (group == 'ALL' or c.get('category') == group)
+                                    and query in (c['label'] + ' ' + c['mesh']).casefold()]
+                        for channel in channels[:12]:
+                            controls.prop(armature_obj.pose.bones[expressions['controller']], '["%s"]' % channel['property'], text=channel['label'], slider=True)
+                        if len(channels) > 12:
+                            controls.label(text=t('AnimationControls.expression_more') % len(channels))
+                active = armature_obj.data.bones.active
+                if active:
+                    source = next((n for n,c in manifest['fk'].items() if c == active.name), None)
+                    if source:
+                        for key in armature_obj.pose.bones[source].keys():
+                            if not key.startswith('_') and isinstance(armature_obj.pose.bones[source][key], (int,float)):
+                                controls.prop(armature_obj.pose.bones[source], '[%s]' % json.dumps(key), text=key)
                 controls.operator('cats_armature.remove_controls', icon='X')
 
         col.separator()

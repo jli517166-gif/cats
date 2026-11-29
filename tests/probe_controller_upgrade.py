@@ -30,7 +30,8 @@ original = set(rig.data.bones.keys()) - set(old['created'])
 new = animation_controls.generate(rig)
 after = animation_controls._snapshot(rig)
 error = max(max(abs(a-b) for ra, rb in zip(before[n], after[n]) for a,b in zip(ra,rb)) for n in original)
-assert new['version'] == 2 and new['gaze'] and error < 1e-5, ('V1_UPGRADE_CHANGED_CURRENT_POSE', error)
+assert new['version'] == 3 and new['gaze'] and error < 1e-5, ('V1_UPGRADE_CHANGED_CURRENT_POSE', error)
+assert new['legacy_reduced_source'], 'A pre-merged old file was incorrectly reported as a complete original source'
 assert set(rig.data.bones.keys()) - set(new['created']) == original
 assert not rig.data.collections_all[new['deform_collection']].is_visible
 assert animation_controls.generate(rig)['created'] == new['created']

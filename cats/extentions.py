@@ -8,7 +8,7 @@ from .tools import translations as Translations
 from .tools.translations import t
 
 from bpy.types import Scene, Material
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, CollectionProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, CollectionProperty, StringProperty
 
 
 def register():
@@ -126,6 +126,10 @@ def register():
         description=t('Scene.repair_generate_animation_controls.desc'),
         default=True,
     )
+    Scene.repair_expression_filter = StringProperty(name=t('AnimationControls.expression_filter'), default='')
+    Scene.repair_expression_group = EnumProperty(name=t('AnimationControls.expression_group'),
+        items=tuple((key, t('AnimationControls.expression_group.'+key), '') for key in ('MOUTH','EYES','BROWS','ALL')),
+        default='MOUTH')
 
     Scene.repair_clear_vrm_physics = BoolProperty(
         name=t('Scene.repair_clear_vrm_physics.label'),
