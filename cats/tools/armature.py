@@ -163,7 +163,8 @@ def _standard_parent_map(edit_bones):
 _TORSO_CHAIN_BONES = ('Spine', 'Chest', 'Upper Chest', 'UpperChest', 'Neck')
 
 
-def repair_standard_hierarchy(armature, bone_hierarchy=None):
+def repair_standard_hierarchy(armature, bone_hierarchy=None, *, align_tails=True):
+    """Normalize conversion parents, with optional tail layout kept separate from mandatory bind-preserving maintenance."""
     edit_bones = armature.data.edit_bones
 
     # The repair renames bones, so a bone can only be followed by its rest position (bones never
@@ -202,6 +203,9 @@ def repair_standard_hierarchy(armature, bone_hierarchy=None):
                         if low + 1e-5 < edit_bones[survivor].head.z < high - 1e-5:
                             target = survivor
 
+        target_bone = edit_bones.get(target) if target else None
+        if not align_tails and edit_bones[child_name].parent != target_bone:
+            edit_bones[child_name].use_connect = False
         _edit_bone_parent(edit_bones, child_name, target)
 
     # Make the torso chain contiguous: with an intermediate bone in the chain the bone above kept its
@@ -209,7 +213,7 @@ def repair_standard_hierarchy(armature, bone_hierarchy=None):
     # started at 1.004). Every chain bone now ends where the next one starts - only tails move, the
     # heads define the deformation and stay exactly where they were. Hips is left alone, its
     # orientation belongs to the hip placement logic below.
-    for parent_name, child_name in (('Spine', 'Chest'), ('Chest', 'Neck'), ('Neck', 'Head')):
+    for parent_name, child_name in (('Spine', 'Chest'), ('Chest', 'Neck'), ('Neck', 'Head')) if align_tails else ():
         parent = edit_bones.get(parent_name)
         child = edit_bones.get(child_name)
         if parent is None or child is None:
@@ -248,6 +252,25 @@ def repair_standard_hierarchy(armature, bone_hierarchy=None):
         if bone == hips or bone.parent is not None:
             continue
         _edit_bone_parent(edit_bones, bone.name, 'Hips')
+
+
+def maintain_conversion_hierarchy(armature, bone_hierarchy):
+    """Deletion and weight fusion require a valid final main chain even when optional hierarchy cleanup is disabled."""
+    mode = armature.mode
+    Common.set_active(armature)
+    Common.switch('EDIT')
+    before = {bone.name: bone.parent.name if bone.parent else None for bone in armature.data.edit_bones}
+    geometry = {bone.name: (bone.matrix.copy(),bone.tail.copy()) for bone in armature.data.edit_bones}
+    repair_standard_hierarchy(armature, bone_hierarchy,align_tails=False)
+    changed = sum(before[bone.name] != (bone.parent.name if bone.parent else None)
+                  for bone in armature.data.edit_bones)
+    drift = max(max(max(abs(value-bone.matrix[i][j]) for i,row in enumerate(matrix) for j,value in enumerate(row)),
+                    (tail-bone.tail).length) for bone in armature.data.edit_bones for matrix,tail in [geometry[bone.name]])
+    if drift > 1e-6:
+        raise RuntimeError('Main hierarchy maintenance changed bind geometry by %.9g' % drift)
+    print('Maintained %d main hierarchy parent link(s); preserved %d bind frame(s).' % (changed,len(geometry)))
+    Common.switch(mode)
+    return changed
 
 
 def preserve_children_before_delete(edit_bones, bones_to_delete, reparent_targets):
@@ -598,7 +621,10 @@ def _repair_optional_faces(mesh, options):
 def _join_repair_meshes(armature, meshes, options, duplicate_shadows):
     """Join only when per-object render data and authored VRM expressions can survive."""
     opt_in_types = {'MIRROR', 'DECIMATE', 'SUBSURF'}
-    joining = [mesh for mesh in meshes if mesh not in duplicate_shadows]
+    attachments = [mesh for mesh in meshes if mesh.parent == armature and mesh.parent_type == 'BONE']
+    joining = [mesh for mesh in meshes if mesh not in duplicate_shadows and mesh not in attachments]
+    if attachments:
+        print('Kept %d bone-parented mesh attachment(s) separate during conversion.' % len(attachments))
     modifiers = [modifier for mesh in joining for modifier in mesh.modifiers
                  if modifier.type != 'ARMATURE']
     if any(modifier.type not in opt_in_types for modifier in modifiers) or (
@@ -614,7 +640,7 @@ def _join_repair_meshes(armature, meshes, options, duplicate_shadows):
     vertices, faces = _repair_geometry_counts(meshes)
     joined = Common.join_meshes(armature_name=armature.name, apply_transformations=False,
                                 repair_shape_keys=options['shapekeys'], check_meshes=False,
-                                exclude_meshes=duplicate_shadows)
+                                exclude_meshes=(*duplicate_shadows, *attachments))
     if joined is not None:
         vrm_expressions.redirect_mesh_bindings(bindings, joined)
     current = Common.get_meshes_objects(armature_name=armature.name, check=False)
@@ -905,6 +931,11 @@ class FixArmature(bpy.types.Operator):
         """Run display post-processing after every successful game-rig repair so preserved bind axes stay usable."""
         armature = Common.get_armature()
         options = _repair_options_from_scene(context.scene)
+        if options['scope'] == 'ANIMATION':
+            # Keep saved scenes/scripts compatible while the visible feature
+            # and implementation live in the independent animation workflow.
+            from .animation_workflow import run
+            return run(self,context)
         route = repair_route(options)
         if ('cats_animation_controls' in armature and
                 (options['scope'] == 'SIMPLE' or (route == 'LEGACY' and options['armature_pipeline']))):
@@ -915,7 +946,14 @@ class FixArmature(bpy.types.Operator):
             remove(armature)
         meshes = Common.get_meshes_objects(armature_name=armature.name, check=False)
         profile = model_profile.resolve_profile(options['model_type'], armature, meshes)[0]
-        result = self._execute_repair(context)
+        if route == 'LEGACY' and options['armature_pipeline']:
+            from . import bone_attachments
+            with bone_attachments.conversion_state(armature) as attachments:
+                result = self._execute_repair(context)
+                if result == {'FINISHED'}:
+                    bone_attachments.restore(Common.get_armature(),attachments)
+        else:
+            result = self._execute_repair(context)
         if (result == {'FINISHED'} and profile == 'FBX_XPS'
                 and repair_allows_automatic_axes(options)
                 and context.scene.repair_blender_bone_display
@@ -986,6 +1024,10 @@ class FixArmature(bpy.types.Operator):
         if scope == 'VRM' and not hasattr(armature.data, 'vrm_addon_extension'):
             self.report({'WARNING'}, t('ConfigureVRMHumanoid.missing_addon'))
             return {'CANCELLED'}
+        if target_mode:
+            from .rig_hierarchy import require_target_hierarchy
+            if not require_target_hierarchy(self,armature,repair_options['model_type']):
+                return {'CANCELLED'}
         is_vrm = repair_options['model_type'] == 'VRM'
         authored_vrm_humanoid = is_vrm and bool(model_profile.vrm_humanoid_assignments(armature.data))
         loose_vrm_meshes = [
@@ -2228,6 +2270,8 @@ class FixArmature(bpy.types.Operator):
             Common.delete_zero_weight(**protection_kwargs)
             Common.restore_bone_parenting(armature, protected_control_parents)
 
+        if repair_options['armature_pipeline']:
+            maintain_conversion_hierarchy(armature, bone_hierarchy)
         if repair_options['weights'] or repair_options['hierarchy']:
             Common.repair_armature_binding(armature)
         if authored_vrm_humanoid:
@@ -2254,8 +2298,7 @@ class FixArmature(bpy.types.Operator):
             # enforce the standard chain one last time: every pass above may have re-parented a
             # standard bone (protected controls are restored from a snapshot, orphan helpers are
             # re-attached), and the standard chain has to win or the waist/neck comes out wrong.
-            if repair_options['hierarchy']:
-                repair_standard_hierarchy(armature, bone_hierarchy)
+            maintain_conversion_hierarchy(armature, bone_hierarchy)
             Common.attach_orphan_bones_to_hips(armature)
             armature = Common.get_armature()
             _finish_repair_axes(armature, repair_options, locked_axes)
@@ -2264,7 +2307,7 @@ class FixArmature(bpy.types.Operator):
                   (len(bone_hierarchy), len(bones)))
 
         # The bone hierarchy needs to be validated
-        if repair_options['hierarchy']:
+        if repair_options['armature_pipeline']:
             hierarchy_check_hips = check_hierarchy(True, standard_hierarchy_chains(armature))
         else:
             hierarchy_check_hips = {'result': True, 'message': ''}
@@ -2274,6 +2317,8 @@ class FixArmature(bpy.types.Operator):
         armature = Common.get_armature()
         if repair_options['weights'] or repair_options['hierarchy']:
             Common.repair_armature_binding(armature)
+        if authored_vrm_humanoid:
+            vrm_setup.refresh_humanoid_candidates(armature)
 
         if _uses_mmd_materials(repair_options['model_type'], meshes):
             set_material_shading()

@@ -25,10 +25,21 @@ def configure_humanoid(armature):
 
 def humanoid_errors(armature):
     """Use the active VRM specification's validator to report unresolved mappings."""
+    refresh_humanoid_candidates(armature)
     extension = armature.data.vrm_addon_extension
     if extension.spec_version == '1.0':
         return extension.vrm1.humanoid.human_bones.error_messages()
     return extension.vrm0.humanoid.error_messages()
+
+
+def refresh_humanoid_candidates(armature):
+    """Refresh native hierarchy candidates after renaming/reparenting; stale names otherwise create false required-bone errors."""
+    extension = armature.data.vrm_addon_extension
+    humanoid = extension.vrm1.humanoid.human_bones if extension.spec_version == '1.0' else extension.vrm0.humanoid
+    type(humanoid).update_all_bone_name_candidates(bpy.context,armature.data.name,force=True)
+    count = len(vrm_humanoid_assignments(armature.data))
+    print('Refreshed native VRM hierarchy candidates for %d assigned bone(s); changed 0 mapping(s).' % count)
+    return count
 
 
 def fill_missing_required_joints(armature):

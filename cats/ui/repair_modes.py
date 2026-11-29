@@ -10,7 +10,6 @@ from ..tools.translations import t
 _GROUPS = (
     ('local', ('TARGETED', 'NAMES', 'SURFACE', 'DISPLAY_AXES', 'AXES')),
     ('preserve', ('SAFE',)),
-    ('animation', ('ANIMATION',)),
     ('platform', ('VRCHAT', 'VRM')),
     ('convert', ('FULL', 'SIMPLE', 'ARMATURE', 'WEIGHTS')),
     ('advanced', ('CUSTOM', 'MATERIALS', 'CLEANUP')),

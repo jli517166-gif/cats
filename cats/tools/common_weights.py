@@ -98,8 +98,12 @@ def vertex_group_exists(mesh_name, bone_name):
 
 
 def repair_mesh(mesh, armature_name):
-    mesh.parent_type = 'OBJECT'
+    """Keep rigid bone attachments because replacing bone parenting with an empty skin modifier detaches accessories."""
     armature = get_armature(armature_name=armature_name)
+    if armature and mesh.parent == armature and mesh.parent_type == 'BONE':
+        print('Kept 1 rigid bone attachment on %s -> %s.' % (mesh.name, mesh.parent_bone))
+        return
+    mesh.parent_type = 'OBJECT'
     if armature:
         matrix_world = mesh.matrix_world.copy()
         mesh.parent = armature
@@ -280,6 +284,9 @@ def repair_armature_binding(armature=None, normalize_weights=True):
             continue
 
         stats['meshes'] += 1
+        if mesh.parent == armature and mesh.parent_type == 'BONE':
+            print('Preserved 1 bone-parented binding on %s -> %s.' % (mesh.name, mesh.parent_bone))
+            continue
         mesh.update_from_editmode()
         repair_mesh(mesh, armature_name)
         stats['group_updates'] += _merge_duplicate_bone_vertex_groups(mesh, bone_names)

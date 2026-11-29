@@ -588,19 +588,8 @@ class GenerateControls(bpy.types.Operator):
 
     def execute(self, context):
         """Generate once, preserve authored controllers, and leave generated handles ready to select."""
-        rig = Common.get_armature()
-        manifest = generate(rig)
-        if manifest:
-            prepare_animation_view(rig, manifest)
-            Common.set_active(rig)
-            Common.switch('POSE')
-            self.report({'INFO'}, t('AnimationControls.generated') %
-                        (len(manifest['created']), len(manifest['limbs'])))
-            if manifest.get('legacy_reduced_source'):
-                self.report({'WARNING'}, t('AnimationControls.legacy_reduced'))
-        else:
-            self.report({'INFO'}, t('AnimationControls.kept_authored'))
-        return {'FINISHED'}
+        from .animation_workflow import run
+        return run(self,context,generate_controls=True)
 
 
 @register_wrap

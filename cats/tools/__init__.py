@@ -2,6 +2,9 @@ if "bpy" not in locals():
     # print('STARTUP TOOLS!!')
     import bpy
     from . import register
+    from . import rig_hierarchy
+    from . import bone_attachments
+    from . import vrm_setup
     from . import animation_gaze
     from . import animation_structure
     from . import animation_expressions
@@ -40,6 +43,10 @@ else:
     # The repair operator must see the updated axis module before it is registered.
     importlib.reload(bone_axis_repair)
     importlib.reload(bone_axis_display)
+    from . import rig_hierarchy, vrm_setup, bone_attachments
+    importlib.reload(rig_hierarchy)
+    importlib.reload(bone_attachments)
+    importlib.reload(vrm_setup)
     # Newly introduced modules may not be attributes of an older live CATS
     # package yet; import them before reloading during an in-place upgrade.
     from . import animation_structure, animation_expressions, animation_workflow

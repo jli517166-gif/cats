@@ -2042,18 +2042,32 @@ def html_to_text(html):
 
 # === THIS CODE COULD BE USEFUL ===
 
-# Domain modules are loaded after the legacy common surface is defined. Existing
-# callers keep importing tools.common while new code can import a focused module.
-from . import common_images as _common_images
-from . import common_naming as _common_naming
-from . import common_bones as _common_bones
-from . import common_weights as _common_weights
-from . import common_materials as _common_materials
+def _load_common_domain(name):
+    """Reload helper code during hot updates and repair module metadata overwritten by the older namespace wiring."""
+    import importlib
+    from importlib.util import spec_from_file_location
+    from pathlib import Path
+    qualified = __package__ + '.' + name
+    module = importlib.import_module(qualified)
+    module.__name__ = qualified
+    module.__package__ = __package__
+    module.__spec__ = spec_from_file_location(qualified,Path(__file__).with_name(name+'.py'))
+    return importlib.reload(module)
+
+
+# Refresh domain helpers before re-exporting them, including existing live
+# modules whose previous wiring replaced __name__, __file__ and __spec__.
+_common_images = _load_common_domain('common_images')
+_common_naming = _load_common_domain('common_naming')
+_common_bones = _load_common_domain('common_bones')
+_common_weights = _load_common_domain('common_weights')
+_common_materials = _load_common_domain('common_materials')
 
 _COMMON_DOMAIN_MODULES = (_common_images, _common_naming, _common_bones, _common_weights, _common_materials,)
 for _domain_module in _COMMON_DOMAIN_MODULES:
     for _domain_name in _domain_module.__all__:
         globals()[_domain_name] = getattr(_domain_module, _domain_name)
+_common_namespace = {name:value for name,value in globals().items() if not name.startswith('__')}
 for _domain_module in _COMMON_DOMAIN_MODULES:
-    _domain_module._wire_common(globals())
-del _domain_module, _domain_name
+    _domain_module._wire_common(_common_namespace)
+del _domain_module, _domain_name, _common_namespace

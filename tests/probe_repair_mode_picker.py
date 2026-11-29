@@ -27,7 +27,8 @@ def check_picker(addon):
     )
     menu.RepairModeMenu.draw(SimpleNamespace(layout=layout), bpy.context)
     assert choices[0] == 'TARGETED'
-    assert sorted(choices) == sorted(item.identifier for item in enum)
+    assert sorted(choices) == sorted(item.identifier for item in enum if item.identifier != 'ANIMATION')
+    assert 'prepare' in dir(bpy.ops.cats_animation)
     for scope in choices:
         scene.repair_model_scope = scope
         assert menu.repair_effects(scene)
@@ -123,7 +124,7 @@ def main():
     sys.path.insert(0, source)
     assert bpy.ops.preferences.addon_enable(module='bl_ext.user_default.mmd_tools') == {'FINISHED'}
     assert bpy.ops.preferences.addon_enable(module=addon) == {'FINISHED'}
-    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 27)
+    assert importlib.import_module(addon).bl_info['version'] == (5, 0, 28)
     check_picker(addon)
     check_surface(addon, Path(path))
 

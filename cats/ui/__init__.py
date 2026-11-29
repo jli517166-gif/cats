@@ -2,7 +2,9 @@ if "bpy" not in locals():
     # print('STARTUP UI!!')
     import bpy
     from . import main
+    from . import repair_modes
     from . import armature
+    from . import animation
     from . import manual
     from . import custom
     from . import decimation
@@ -19,7 +21,13 @@ else:
     # print('RELOAD UI!!')
     import importlib
     importlib.reload(main)
+    from . import repair_modes
+    importlib.reload(repair_modes)
     importlib.reload(armature)
+    if 'animation' in locals():
+        importlib.reload(animation)
+    else:
+        from . import animation
     importlib.reload(manual)
     importlib.reload(custom)
     importlib.reload(decimation)
